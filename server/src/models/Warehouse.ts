@@ -74,7 +74,7 @@ class WarehouseModel {
 
   static getStockSummary(db: Database.Database) {
     return db.prepare(`
-      SELECT w.*, COALESCE(SUM(sb.quantity), 0) as total_items,
+      SELECT w.*, COALESCE(SUM(sb.quantity_physical), 0) as total_items,
         COUNT(DISTINCT sb.item_id) as unique_items
       FROM warehouses w
       LEFT JOIN stock_balances sb ON w.id = sb.warehouse_id

@@ -150,7 +150,7 @@ function getSummary(db: Database.Database, fromDate?: string, toDate?: string): 
   `).get(from, to) as { total: number };
 
   const warehouseStocks = db.prepare(`
-    SELECT COUNT(*) as count FROM stock_balances WHERE quantity > 0
+    SELECT COUNT(*) as count FROM stock_balances WHERE quantity_physical > 0
   `).get() as { count: number };
 
   const lowStockItems = db.prepare(`
@@ -557,7 +557,7 @@ function getKPI(
 
     case 'warehouse_stock': {
       const result = db.prepare(`
-        SELECT COUNT(*) as count FROM stock_balances WHERE quantity > 0
+        SELECT COUNT(*) as count FROM stock_balances WHERE quantity_physical > 0
       `).get() as { count: number };
       return { metric, value: result.count, unit: 'count', label: 'Warehouse Stock' };
     }

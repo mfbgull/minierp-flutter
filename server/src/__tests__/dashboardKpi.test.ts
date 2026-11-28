@@ -32,7 +32,9 @@ beforeEach(() => {
     CREATE TABLE stock_balances (
       id       INTEGER PRIMARY KEY,
       item_id  INTEGER,
-      quantity REAL DEFAULT 0
+      quantity_physical REAL DEFAULT 0,
+      quantity_reserved REAL DEFAULT 0,
+      quantity_available REAL DEFAULT 0
     );
     CREATE TABLE invoices (
       id             INTEGER PRIMARY KEY,
@@ -151,7 +153,7 @@ function seedBatch(itemId: number, qty: number, unitCost: number): void {
 
 function seedBalance(itemId: number, qty: number): void {
   db.prepare(
-    `INSERT INTO stock_balances (item_id, quantity) VALUES (?, ?)`,
+    `INSERT INTO stock_balances (item_id, quantity_physical) VALUES (?, ?)`,
   ).run(itemId, qty);
 }
 

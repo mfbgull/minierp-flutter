@@ -308,7 +308,7 @@ class ItemModel {
         w.id as warehouse_id,
         w.warehouse_code,
         w.warehouse_name,
-        COALESCE(sb.quantity, 0) as quantity
+        COALESCE(sb.quantity_physical, 0) as quantity
       FROM warehouses w
       LEFT JOIN stock_balances sb ON sb.warehouse_id = w.id AND sb.item_id = ?
       WHERE w.is_active = 1
