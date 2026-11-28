@@ -2387,3 +2387,43 @@ explicit decision from Gull.
 - **Not a loosening.** Exact values still pass: `5 → 5`, and `4.9999 → 5`
   (a count below the original). The guard now agrees with the database instead
   of approximating it.
+
+## D31 — One stock source: retire the legacy columns now (2026-11-28)
+
+**Status:** DECIDED by Gull.
+
+**Context.** The MiniERP has no production installs. Every database in use
+holds dummy or test data, and `database/erp.db` is disposable. The earlier
+8.6 gate treated the live databases as if they held real stock. They do not.
+
+**Decision.** Move to one stock source now:
+
+- `batch_stock_by_location` (physical, reserved, available per batch per
+  location) is the only per-location truth.
+- `stock_balances.quantity_physical`, `quantity_reserved` and
+  `quantity_available` are the only item/warehouse mirror.
+- `stock_balances.quantity` and `stock_batches.warehouse_id` are removed.
+
+**Effect on the Task 8.6 exit criteria.**
+
+| # | Criterion | Status under this decision |
+|---|---|---|
+| 1 | Flag is on everywhere; seed is `1` | Still required. Becomes a code change, not an operational one |
+| 2 | Zero drift on each database | Data check. Waived: there are no production databases. The dev database is rebuilt from migrations |
+| 3 | No legacy stock without coverage | Data check. Waived for the same reason. Migration 127 still runs before the drop |
+| 4 | No code reads the old columns | Still required. This is the work |
+
+**Order.** Code first, then the drop:
+
+1. Move every reader to the bin table or `quantity_physical`.
+2. Remove every direct write to `stock_balances.quantity`; the extension
+   mirror (`syncStockBalancesExtension`) already writes the new columns.
+3. Remove the flag-off fallback that reads the dropped columns, and seed the
+   flag as `1`.
+4. Add forward migration `128_drop_legacy_stock_columns.sql`.
+5. Rebuild the dev database and run the full server suite in both flag modes.
+
+**Constraints.** Migration 127 keeps its name and checksum. No migration is
+renamed. No column is dropped before steps 1 to 3 are green.
+
+**Plan and site inventory:** `audit/STOCK-SINGLE-SOURCE-PLAN.md`.
