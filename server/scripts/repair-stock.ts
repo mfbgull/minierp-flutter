@@ -50,7 +50,7 @@ function repairUnbatchedStock(): void {
     SELECT
       sb.item_id,
       sb.warehouse_id,
-      sb.quantity as on_hand,
+      sb.quantity_physical as on_hand,
       COALESCE((
         SELECT SUM(quantity_remaining)
         FROM stock_batches
@@ -59,7 +59,7 @@ function repairUnbatchedStock(): void {
       i.standard_cost
     FROM stock_balances sb
     JOIN items i ON i.id = sb.item_id
-    WHERE sb.quantity > 0
+    WHERE sb.quantity_physical > 0
   `).all() as Array<{
     item_id: number;
     warehouse_id: number;

@@ -211,7 +211,9 @@ const ENTITY_REGISTRY: Record<string, EntityDefinition> = {
     table: 'stock_balances',
     label: 'Stock Balances',
     fields: [
-      { name: 'quantity', column: 'quantity', type: 'number', aggregateFns: ['SUM', 'AVG'] },
+      // D31: the legacy `quantity` column is gone. The physical mirror holds the
+      // same number, so the report exposes it under its real name.
+      { name: 'quantity_physical', column: 'quantity_physical', type: 'number', aggregateFns: ['SUM', 'AVG'] },
     ],
     joins: [
       { entity: 'items', type: 'MANY_TO_ONE', localField: 'item_id', foreignField: 'id' },

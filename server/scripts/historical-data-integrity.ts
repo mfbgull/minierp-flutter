@@ -372,15 +372,15 @@ function findH10UnbatchedBalances(db: Database.Database): HistoricalIntegrityFin
       sb.item_id,
       sb.warehouse_id,
       i.item_code,
-      COALESCE(sb.quantity, 0) AS on_hand,
+      COALESCE(sb.quantity_physical, 0) AS on_hand,
       COALESCE(c.covered, 0) AS covered,
       COALESCE(i.standard_cost, 0) AS standard_cost
     FROM stock_balances sb
     JOIN items i ON i.id = sb.item_id
     LEFT JOIN coverage c
       ON c.item_id = sb.item_id AND c.warehouse_id = sb.warehouse_id
-    WHERE COALESCE(sb.quantity, 0) > 0
-      AND COALESCE(sb.quantity, 0) - COALESCE(c.covered, 0) > 0.0005
+    WHERE COALESCE(sb.quantity_physical, 0) > 0
+      AND COALESCE(sb.quantity_physical, 0) - COALESCE(c.covered, 0) > 0.0005
     ORDER BY sb.item_id, sb.warehouse_id
   `).all() as H10BalanceRow[];
 

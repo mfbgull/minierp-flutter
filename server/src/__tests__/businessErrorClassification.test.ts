@@ -176,7 +176,7 @@ describe('TASK 24 integration — 409 closed period, no partial mutation, no sta
     const item = await createItem('T24 Cancel Item', token);
     await purchaseStock(item, warehouseId, 10, 100, token);
     const qtyBefore = (db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(item, warehouseId) as { quantity: number }).quantity;
 
     const inv = await createInvoice({
@@ -190,7 +190,7 @@ describe('TASK 24 integration — 409 closed period, no partial mutation, no sta
     expect(first.status).toBe(200);
 
     const qtyAfterFirst = (db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(item, warehouseId) as { quantity: number }).quantity;
 
     const second = await request(app).put(`/api/invoices/${inv.invoiceId}/cancel`).set('Cookie', token);
@@ -200,7 +200,7 @@ describe('TASK 24 integration — 409 closed period, no partial mutation, no sta
     expect(raw).not.toMatch(/stack|at Object\.|SQLITE_/i);
 
     const qtyAfterSecond = (db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(item, warehouseId) as { quantity: number }).quantity;
     expect(qtyAfterSecond).toBe(qtyAfterFirst);
     expect(qtyAfterFirst).toBeCloseTo(qtyBefore, 6);

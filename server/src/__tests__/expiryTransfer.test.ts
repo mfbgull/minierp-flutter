@@ -24,6 +24,8 @@ db.prepare(`INSERT INTO users (username,email,password_hash,full_name,role,is_ac
   db.prepare(`INSERT INTO items (item_code,item_name,unit_of_measure,standard_cost,is_purchased,is_active,has_expiry) VALUES ('IT-1','Widget','Nos',10,1,1,1)`).run();
   db.prepare(`INSERT INTO warehouses (warehouse_code,warehouse_name,is_active) VALUES ('WH-1','Main',1)`).run();
   db.prepare(`INSERT INTO warehouses (warehouse_code,warehouse_name,is_active) VALUES ('EXPIRED','Expired Stock',1)`).run();
+  // D31: every warehouse needs its DEFAULT location before a batch can have a bin.
+  db.prepare(`INSERT INTO locations (warehouse_id, location_code, location_name) SELECT id, 'DEFAULT', warehouse_name FROM warehouses`).run();
   return db;
 }
 
@@ -33,7 +35,14 @@ function seedExpiredBatch(db: Database.Database, batchNo: string, qty: number, c
     VALUES (?,1,1,'PURCHASE',1,?,?,?,'2026-01-01','2026-08-01')
   `).run(batchNo, qty, qty, cost);
   const batchId = r.lastInsertRowid as number;
-  db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity) VALUES (1,1,?)`).run(qty);
+  // D31: the bin is the source of truth. Seed it with the batch, and keep the
+  // legacy column equal so old assertions still describe the same stock.
+  db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical) VALUES (1,1,?)`).run(qty);
+  const loc = db.prepare(`SELECT id FROM locations WHERE warehouse_id = 1 AND location_code = 'DEFAULT'`).get() as { id: number };
+  db.prepare(`
+    INSERT INTO batch_stock_by_location (batch_id, location_id, quantity_physical, quantity_reserved, quantity_available)
+    VALUES (?, ?, ?, 0, ?)
+  `).run(batchId, loc.id, qty, qty);
   return batchId;
 }
 
@@ -83,9 +92,9 @@ describe('recordExpiryTransfer (batch-targeted paired legs)', () => {
     expect(mirror.source_type).toBe('TRANSFER'); // plan 1.5 decision
 
     // Balances: source drained, destination gained (recordMovement's job)
-    const srcBal = db.prepare(`SELECT quantity FROM stock_balances WHERE item_id = 1 AND warehouse_id = 1`).get() as { quantity: number };
+    const srcBal = db.prepare(`SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = 1 AND warehouse_id = 1`).get() as { quantity: number };
     expect(srcBal.quantity).toBe(0);
-    const dstBal = db.prepare(`SELECT quantity FROM stock_balances WHERE item_id = 1 AND warehouse_id = ?`).get(expiredWh) as { quantity: number };
+    const dstBal = db.prepare(`SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = 1 AND warehouse_id = ?`).get(expiredWh) as { quantity: number };
     expect(dstBal.quantity).toBe(qty);
     const item = db.prepare(`SELECT current_stock FROM items WHERE id = 1`).get() as { current_stock: number };
     expect(item.current_stock).toBe(qty); // conserved across the move

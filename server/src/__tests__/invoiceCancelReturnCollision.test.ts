@@ -38,7 +38,7 @@ async function cancel(invoiceId: number, cookie: string): Promise<request.Respon
 
 function stockQty(itemId: number, warehouseId: number): number {
   return Number(
-    (db.prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+    (db.prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
       .get(itemId, warehouseId) as { quantity: number }).quantity,
   );
 }

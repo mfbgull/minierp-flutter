@@ -139,7 +139,6 @@ function bucketMap(rows: AggregateRow[]): Map<number, Bucket> {
 
 interface StockSchema {
   warehouses: boolean;
-  warehouse: boolean;
   expiry: boolean;
   halted: boolean;
   reservations: boolean;
@@ -151,7 +150,6 @@ function stockSchema(db: Database.Database): StockSchema {
     !!(db.prepare(`SELECT 1 FROM settings WHERE key = 'feature_batch_locations' AND value = '1'`).get());
   return {
     warehouses: columnExistsSafe(db, 'warehouses', 'warehouse_code'),
-    warehouse: columnExistsSafe(db, 'stock_batches', 'warehouse_id'),
     expiry: columnExistsSafe(db, 'stock_batches', 'expiry_date'),
     halted: columnExistsSafe(db, 'stock_batches', 'halted'),
     reservations: columnExistsSafe(db, 'stock_reservations', 'batch_id'),
@@ -160,7 +158,7 @@ function stockSchema(db: Database.Database): StockSchema {
 }
 
 function findExpiredWarehouseId(schema: StockSchema, db: Database.Database): number {
-  if (!schema.warehouses || !schema.warehouse) return -1;
+  if (!schema.warehouses) return -1;
   const row = db.prepare(
     `SELECT id FROM warehouses WHERE warehouse_code = 'EXPIRED' AND is_active = 1`,
   ).get() as { id: number } | undefined;
@@ -173,14 +171,17 @@ function sellableBuckets(
   expiredWarehouseId: number,
   db: Database.Database,
 ): Map<number, Bucket> {
-  const sellableWhere = ['sb.quantity_remaining > 0'];
-  if (schema.warehouse) sellableWhere.push('sb.warehouse_id <> @expiredWarehouseId');
+  const sellableWhere = ['bsl.quantity_physical > 0'];
+  if (expiredWarehouseId >= 0) sellableWhere.push('l.warehouse_id <> @expiredWarehouseId');
   if (schema.expiry) sellableWhere.push(`(sb.expiry_date IS NULL OR date(sb.expiry_date) >= date('now', 'localtime'))`);
   if (schema.halted) sellableWhere.push('COALESCE(sb.halted, 0) = 0');
-  const sellableParams = schema.warehouse ? { companyId, expiredWarehouseId } : { companyId };
+  const sellableParams = expiredWarehouseId >= 0 ? { companyId, expiredWarehouseId } : { companyId };
   return bucketMap(db.prepare(`
-    SELECT sb.item_id, SUM(sb.quantity_remaining) AS q, SUM(sb.quantity_remaining * sb.unit_cost) AS v
-    FROM stock_batches sb JOIN items i ON i.id = sb.item_id
+    SELECT sb.item_id, SUM(bsl.quantity_physical) AS q, SUM(bsl.quantity_physical * sb.unit_cost) AS v
+    FROM batch_stock_by_location bsl
+    JOIN locations l ON l.id = bsl.location_id
+    JOIN stock_batches sb ON sb.id = bsl.batch_id
+    JOIN items i ON i.id = sb.item_id
     WHERE i.company_id = @companyId AND ${sellableWhere.join(' AND ')}
     GROUP BY sb.item_id
   `).all(sellableParams) as AggregateRow[]);
@@ -204,12 +205,15 @@ function expiredBuckets(
   expiredWarehouseId: number,
   db: Database.Database,
 ): Map<number, Bucket> {
-  if (!schema.warehouses || !schema.warehouse) return new Map<number, Bucket>();
+  if (!schema.warehouses) return new Map<number, Bucket>();
   return bucketMap(db.prepare(`
-    SELECT sb.item_id, SUM(sb.quantity_remaining) AS q, SUM(sb.quantity_remaining * sb.unit_cost) AS v
-    FROM stock_batches sb JOIN items i ON i.id = sb.item_id
-    WHERE i.company_id = @companyId AND sb.quantity_remaining > 0
-      AND sb.warehouse_id = @expiredWarehouseId
+    SELECT sb.item_id, SUM(bsl.quantity_physical) AS q, SUM(bsl.quantity_physical * sb.unit_cost) AS v
+    FROM batch_stock_by_location bsl
+    JOIN locations l ON l.id = bsl.location_id
+    JOIN stock_batches sb ON sb.id = bsl.batch_id
+    JOIN items i ON i.id = sb.item_id
+    WHERE i.company_id = @companyId AND bsl.quantity_physical > 0
+      AND l.warehouse_id = @expiredWarehouseId
     GROUP BY sb.item_id
   `).all({ companyId, expiredWarehouseId }) as AggregateRow[]);
 }

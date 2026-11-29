@@ -136,7 +136,7 @@ async function seedStock(itemId: number, warehouseId: number, qty: number, unitC
     ) VALUES ('INV-SEED-' || ?, ?, ?, 'OPENING', 0, ?, ?, ?, '2026-09-01')
   `).run(seq, itemId, warehouseId, qty, qty, unitCost);
   db.prepare(`
-    INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, ?)
+    INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)
   `).run(itemId, warehouseId, qty);
   // The app's own OPENING path mirrors its batch into the warehouse DEFAULT bin
   // (StockMovement.recordMovement). Without that row the sale of this batch has
@@ -552,7 +552,7 @@ describe('Double-fire rejection on destructive endpoints', () => {
 
     // Stock nets to the corrected quantity.
     const bal = (db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(itemId, warehouseId) as { quantity: number }).quantity;
     expect(bal).toBeCloseTo(18, 6);
   });
@@ -602,7 +602,7 @@ describe('Reconciliation invariants F-I over transaction lifecycle', () => {
         quantity_original, quantity_remaining, unit_cost, received_date
       ) VALUES (?, ?, ?, 'OPENING', 0, ?, ?, ?, '2026-09-01')
     `).run(batchNo, itemId, warehouseId, qty, qty, unitCost);
-    db.prepare(`INSERT OR REPLACE INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, ?)`)
+    db.prepare(`INSERT OR REPLACE INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)`)
       .run(itemId, warehouseId, qty);
     // The app's own OPENING path mirrors its batch into the warehouse DEFAULT
     // bin (StockMovement.recordMovement). A fixture batch seeded WITHOUT that
@@ -1456,7 +1456,7 @@ describe('expectAllInvariantsHold reaches invariant F', () => {
  */
 
 function plantBalance(itemId: number, warehouseId: number, qty: number): void {
-  db.prepare('INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, ?)').run(itemId, warehouseId, qty);
+  db.prepare('INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)').run(itemId, warehouseId, qty);
 }
 
 function plantBatch(itemId: number, warehouseId: number, qty: number, unitCost: number): void {
@@ -1642,7 +1642,7 @@ describe('batch reconciliation keeps the invariants', () => {
       ) VALUES (?, ?, ?, 'OPENING', 0, ?, ?, ?, '2026-09-01')
     `).run(`INV-RECON-${Date.now()}-${seq++}`, itemId, warehouseId, originalQty, remainingQty, unitCost);
     const batchId = Number(batch.lastInsertRowid);
-    db.prepare(`INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, ?)`)
+    db.prepare(`INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)`)
       .run(itemId, warehouseId, remainingQty);
     StockMovementModel.syncBatchStockByLocationForNewBatch(batchId, warehouseId, remainingQty, db);
     postOpeningInventoryGL(remainingQty * unitCost, `recon item ${itemId}`);
@@ -1699,7 +1699,7 @@ describe('batch reconciliation keeps the invariants', () => {
       ) VALUES (?, ?, ?, 'OPENING', 0, ?, ?, ?, '2026-09-01')
     `).run(`INV-RECON-${Date.now()}-${seq++}`, itemId, warehouseId, originalQty, originalQty, unitCost);
     const batchId = Number(batch.lastInsertRowid);
-    db.prepare(`INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, ?)`)
+    db.prepare(`INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)`)
       .run(itemId, warehouseId, originalQty);
     StockMovementModel.syncBatchStockByLocationForNewBatch(batchId, warehouseId, originalQty, db);
     postOpeningInventoryGL(originalQty * unitCost, `recon item ${itemId}`);

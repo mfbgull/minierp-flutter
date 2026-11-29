@@ -212,13 +212,13 @@ export function supplierApImbalances(db = defaultDb): Violation[] {
 export function stockImbalances(db = defaultDb): Violation[] {
   return db.prepare(`
     SELECT COALESCE(b.item_id, sb.item_id) || '/' || COALESCE(b.warehouse_id, sb.warehouse_id) AS label,
-           COALESCE(sb.quantity, 0) - COALESCE(b.total, 0) AS diff
+           COALESCE(sb.quantity_physical, 0) - COALESCE(b.total, 0) AS diff
     FROM stock_balances sb
     FULL OUTER JOIN (
       SELECT item_id, warehouse_id, SUM(quantity_remaining) AS total
       FROM stock_batches GROUP BY item_id, warehouse_id
     ) b ON b.item_id = sb.item_id AND b.warehouse_id = sb.warehouse_id
-    WHERE ABS(COALESCE(sb.quantity, 0) - COALESCE(b.total, 0)) > 0.005
+    WHERE ABS(COALESCE(sb.quantity_physical, 0) - COALESCE(b.total, 0)) > 0.005
   `).all() as unknown as Violation[];
 }
 

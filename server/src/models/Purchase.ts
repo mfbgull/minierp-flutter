@@ -296,13 +296,13 @@ class PurchaseModel {
     if (existingBalance) {
       db.prepare(`
         UPDATE stock_balances
-        SET quantity = quantity + ?,
+        SET quantity_physical = quantity_physical + ?,
             last_updated = CURRENT_TIMESTAMP
         WHERE item_id = ? AND warehouse_id = ?
       `).run(quantity, item_id, warehouse_id);
     } else {
       db.prepare(`
-        INSERT INTO stock_balances (item_id, warehouse_id, quantity)
+        INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical)
         VALUES (?, ?, ?)
       `).run(item_id, warehouse_id, quantity);
     }
@@ -765,6 +765,15 @@ class PurchaseModel {
       }
 
       if (batch && batch.quantity_remaining > 0) {
+        // D31: empty the batch's bins in the same step. recordMovement refreshes
+        // the balance mirror FROM the bins, so a bin left holding the units
+        // would restore the exact stock this void just removed.
+        db.prepare(`
+          UPDATE batch_stock_by_location
+          SET quantity_physical = 0, quantity_reserved = 0, quantity_available = 0
+          WHERE batch_id = ?
+        `).run(batch.id);
+
         // ADJUSTMENT movement to remove only the genuinely remaining stock.
         // No financial leg: the Dr 1200 / Cr 2000 group above is already
         // voided, and a second posting here credits inventory twice and books

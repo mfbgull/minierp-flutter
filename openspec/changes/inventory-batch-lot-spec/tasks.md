@@ -185,6 +185,14 @@ longer blocks legacy no-batch stock.
   operational (run the migration, then flip the flag per database) plus the
   read-site migration of exit criterion 4.
 
+  **D31 update (2026-11-29).** Gull ruled that no install holds real stock, so
+  the drop starts now instead of waiting for a release gate. Migration 135
+  removes `stock_balances.quantity`; every reader and writer now uses
+  `batch_stock_by_location` and the three mirror columns. The full server suite
+  passes in both flag states. `stock_batches.warehouse_id` still has about 33
+  write sites and readers, so migration 136 and those edits are the remaining
+  work. The box stays open until 136 lands.
+
 Rollout procedure (verified on the dev database):
 
 1. Boot the server once with `feature_batch_locations` unset (off). The

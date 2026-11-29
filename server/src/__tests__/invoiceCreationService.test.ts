@@ -64,7 +64,7 @@ describe('InvoiceCreationService', () => {
     expect(Number(item.quantity)).toBe(2);
     expect(Number(item.amount)).toBe(100);
 
-    const stock = db.prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+    const stock = db.prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
       .get(itemId, warehouseId) as { quantity: number };
     expect(Number(stock.quantity)).toBe(8);
 

@@ -120,6 +120,10 @@ const del = (url: string) => request(app).delete(url).set('Cookie', cookie);
 
 describe('goods owner-withdrawal void restores the bin, not just the batch total', () => {
   it('the feature flag is OFF by default in a fresh database', () => {
+    // The opt-in rehearsal (TEST_FORCE_BATCH_LOCATIONS=1) writes the flag ON in
+    // setup.ts before this suite runs. The seed is what this test checks, and
+    // the rehearsal is not the seed.
+    if (process.env.TEST_FORCE_BATCH_LOCATIONS === '1') return;
     const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(FLAG) as { value: string } | undefined;
     expect(row?.value === '1' ? 'on' : 'off').toBe('off');
   });

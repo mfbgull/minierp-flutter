@@ -1219,10 +1219,12 @@ database upgrades through the migration and then sells, returns, transfers and
 voids with invariants A–J holding and zero per-bin drift. Full suite green in
 both flag states: **282/282 suites, 2261/2261 tests**.
 
-**Still open.** The flag default stays OFF. Task 8.6 (drop the old columns) is
-not met — five read sites still use `stock_batches.warehouse_id` or
-`stock_balances.quantity`. Drift is verified on the rehearsal fixture, not yet on
-the live databases. See `audit/DECISIONS.md` D25 and `docs/bugs.md` BUG-013.
+**D31 (2026-11-29).** Gull ruled that no install holds real stock, so the
+legacy columns go now. Migration 135 drops `stock_balances.quantity`; every
+reader and writer moved to `batch_stock_by_location` and the three mirror
+columns. Migration 136 drops `stock_batches.warehouse_id` and is the remaining
+half of Task 8.6. See `audit/DECISIONS.md` D31 and
+`audit/STOCK-SINGLE-SOURCE-PLAN.md`.
 
 **Why the dev DB worked with the flag on.** Two different databases, neither
 exercising the defect. The live `database/erp.db` had **0** stock batches (so

@@ -47,8 +47,9 @@ function seedBatch(
   const batchId = r.lastInsertRowid as number;
   // Item-level balance is UNIQUE(item_id, warehouse_id) — accumulate.
   db.prepare(`
-    INSERT INTO stock_balances (item_id,warehouse_id,quantity) VALUES (1,?,?)
-    ON CONFLICT(item_id, warehouse_id) DO UPDATE SET quantity = quantity + excluded.quantity
+    INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical) VALUES (1,?,?)
+    ON CONFLICT(item_id, warehouse_id) DO UPDATE SET
+      quantity_physical = quantity_physical + excluded.quantity_physical
   `).run(wh, opts.qty);
   return batchId;
 }
@@ -91,7 +92,7 @@ describe('expiryDetection boot task', () => {
     expect(inLegs).toBe(2); // IN leg per moved batch, on the mirror batches
 
     // Balance conservation: item total unchanged (5 + 3)
-    const total = db.prepare(`SELECT COALESCE(SUM(quantity),0) AS q FROM stock_balances WHERE item_id = 1`).get() as { q: number };
+    const total = db.prepare(`SELECT COALESCE(SUM(quantity_physical),0) AS q FROM stock_balances WHERE item_id = 1`).get() as { q: number };
     expect(total.q).toBe(8);
 
     db.close();

@@ -70,14 +70,14 @@ function binSums(itemId: number, warehouseId: number): { physical: number; reser
 }
 
 /** The extension mirror on stock_balances. NULL means "never refreshed". */
-function mirror(itemId: number, warehouseId: number): { quantity: number; physical: number | null; reserved: number | null; available: number | null } {
+function mirror(itemId: number, warehouseId: number): { physical: number | null; reserved: number | null; available: number | null } {
   const row = db.prepare<[number, number], {
-    quantity: number; quantity_physical: number | null; quantity_reserved: number | null; quantity_available: number | null;
-  }>('SELECT quantity, quantity_physical, quantity_reserved, quantity_available FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+    quantity_physical: number | null; quantity_reserved: number | null; quantity_available: number | null;
+  }>('SELECT quantity_physical, quantity_reserved, quantity_available FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
     .get(itemId, warehouseId);
   if (!row) throw new Error('missing stock_balances row');
   const n = (v: number | null) => (v === null ? null : Number(v));
-  return { quantity: row.quantity, physical: n(row.quantity_physical), reserved: n(row.quantity_reserved), available: n(row.quantity_available) };
+  return { physical: n(row.quantity_physical), reserved: n(row.quantity_reserved), available: n(row.quantity_available) };
 }
 
 /** The parity predicate: the mirror must equal the bin truth. */
@@ -239,7 +239,7 @@ describe('S-3: stock_balances extension mirror parity on ADD paths', () => {
       // A legacy balance row with a real quantity and NO bin rows (no bins are
       // fabricated / backfilled). The mirror must read its true bin coverage
       // (zero) while the authoritative running balance is retained.
-      db.prepare('INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, ?)').run(itemId, whId, 42);
+      db.prepare('INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)').run(itemId, whId, 42);
       const adj = await post('/api/inventory/stock-movements', {
         item_id: itemId, warehouse_id: whId, movement_type: 'ADJUSTMENT', quantity: 0, remarks: `S3 legacy ${flag}`,
       });
@@ -248,8 +248,8 @@ describe('S-3: stock_balances extension mirror parity on ADD paths', () => {
       if (adj.status === 201) {
         expect(binSums(itemId, whId)).toEqual({ physical: 0, reserved: 0, available: 0 });
       }
-      const row = db.prepare('SELECT quantity, quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?').get(itemId, whId) as { quantity: number; quantity_physical: number | null };
-      expect(Number(row.quantity)).toBeGreaterThanOrEqual(42);
+      const row = db.prepare('SELECT quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?').get(itemId, whId) as { quantity_physical: number | null };
+      expect(Number(row.quantity_physical)).toBeGreaterThanOrEqual(42);
       expect(binSums(itemId, whId).physical).toBe(0);
       db.exec('ROLLBACK TO s3_legacy; RELEASE s3_legacy');
     }

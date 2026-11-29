@@ -40,7 +40,7 @@ const glNet = (code: string): number => r2(Number((db.prepare(`
 const batchValue = (): number => r2(Number((db.prepare('SELECT COALESCE(SUM(quantity_remaining * unit_cost), 0) AS v FROM stock_batches').get() as { v: number }).v));
 const stock = (itemId: number) => ({
   batches: r3(Number((db.prepare('SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches WHERE item_id = ?').get(itemId) as { q: number }).q)),
-  balances: r3(Number((db.prepare('SELECT COALESCE(SUM(quantity), 0) AS q FROM stock_balances WHERE item_id = ?').get(itemId) as { q: number }).q)),
+  balances: r3(Number((db.prepare('SELECT COALESCE(SUM(quantity_physical), 0) AS q FROM stock_balances WHERE item_id = ?').get(itemId) as { q: number }).q)),
 });
 const produce = (body: Record<string, unknown>) => post('/api/productions', {
   warehouse_id: warehouseId, production_date: '2026-09-10', ...body,

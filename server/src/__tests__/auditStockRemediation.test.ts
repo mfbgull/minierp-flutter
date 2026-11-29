@@ -2,6 +2,7 @@ import request from 'supertest';
 import app from '../app';
 import db from '../config/database';
 import { createItem, getAuthCookie, purchaseStock } from './helpers/invoiceReturnSpec';
+import StockMovementModel from '../models/StockMovement';
 import { expectAllInvariantsHold } from './helpers/accountingInvariants';
 
 describe('audited count and production economics', () => {
@@ -46,7 +47,7 @@ describe('audited count and production economics', () => {
     const before = net('1200');
     const res = await post(`/api/inventory/physical-counts/${id}/correct`, { corrections: [{ item_id: a, counted_quantity: 2 }] });
     expect(res.status).toBe(200);
-    expect(db.prepare('SELECT quantity FROM stock_balances WHERE item_id=? AND warehouse_id=?').get(b, warehouse)).toEqual({ quantity: 8 });
+    expect(db.prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id=? AND warehouse_id=?').get(b, warehouse)).toEqual({ quantity: 8 });
     expect(db.prepare('SELECT * FROM physical_count_items WHERE count_id=? AND item_id=?').get(id, b)).toEqual(original);
     expect(net('1200') - before).toBe(2000);
   });
@@ -61,7 +62,7 @@ describe('audited count and production economics', () => {
       db.prepare(`INSERT OR REPLACE INTO batch_stock_by_location(batch_id,location_id,quantity_physical,quantity_reserved,quantity_available)
         SELECT b.id,l.id,b.quantity_remaining,0,b.quantity_remaining FROM stock_batches b JOIN locations l ON l.warehouse_id=b.warehouse_id
         WHERE b.item_id=? AND l.location_code='DEFAULT'`).run(item);
-      db.prepare('UPDATE stock_balances SET quantity_physical=quantity,quantity_available=quantity,quantity_reserved=0 WHERE item_id=?').run(item);
+      StockMovementModel.syncStockBalancesExtension(item, warehouse, db);
     }
     const id = await count([[item, 2]]);
     expect(db.prepare('SELECT variance_value FROM physical_count_items WHERE count_id=? AND item_id=?').get(id, item)).toEqual({ variance_value: -110 });
@@ -104,7 +105,7 @@ describe('audited count and production economics', () => {
     db.prepare(`INSERT OR REPLACE INTO batch_stock_by_location(batch_id,location_id,quantity_physical,quantity_reserved,quantity_available)
       SELECT b.id,l.id,b.quantity_remaining,0,b.quantity_remaining FROM stock_batches b JOIN locations l ON l.warehouse_id=b.warehouse_id
       WHERE b.item_id=? AND l.location_code='DEFAULT'`).run(item);
-    db.prepare('UPDATE stock_balances SET quantity_physical=quantity,quantity_available=quantity,quantity_reserved=0 WHERE item_id=?').run(item);
+    StockMovementModel.syncStockBalancesExtension(item, warehouse, db);
     const id = await count([[item, 3]]);
     const quantity = () => db.prepare(`SELECT SUM(l.quantity_physical) AS physical FROM batch_stock_by_location l JOIN stock_batches b ON b.id=l.batch_id WHERE b.item_id=?`).get(item);
     expect(quantity()).toEqual({ physical: 3 });

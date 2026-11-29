@@ -137,7 +137,7 @@ describe('ACCT-003: a partial return restores exactly the returned quantity', ()
   const batchQty = (itemId: number): number =>
     (db.prepare('SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches WHERE item_id = ?').get(itemId) as { q: number }).q;
   const balanceQty = (itemId: number): number =>
-    (db.prepare('SELECT COALESCE(SUM(quantity), 0) AS q FROM stock_balances WHERE item_id = ?').get(itemId) as { q: number }).q;
+    (db.prepare('SELECT COALESCE(SUM(quantity_physical), 0) AS q FROM stock_balances WHERE item_id = ?').get(itemId) as { q: number }).q;
 
   it.each([
     { sold: 7, returned: 3 },

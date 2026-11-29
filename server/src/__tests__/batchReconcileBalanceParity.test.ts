@@ -65,7 +65,7 @@ function seedBatchWithBin(
   // The on-hand mirror that the defect forgets to update.
   if (seedBalance) {
     db.prepare(
-      `INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, ?)`
+      `INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)`
     ).run(item.lastInsertRowid, warehouse.lastInsertRowid, binQuantity);
   }
   return {
@@ -167,7 +167,7 @@ describe('S-4 correctBatchReconciliation keeps stock_balances in step', () => {
 
     // THE BITE: on main this is still 10 (defect).
     const balance = db
-      .prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+      .prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
       .get(seed.itemId, seed.warehouseId) as { quantity: number };
     expect(balance.quantity).toBe(6);
   });
@@ -186,16 +186,15 @@ describe('S-4 correctBatchReconciliation keeps stock_balances in step', () => {
 
     const balance = db
       .prepare(
-        `SELECT quantity, quantity_physical, quantity_reserved, quantity_available
+        `SELECT quantity_physical, quantity_reserved, quantity_available
          FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`
       )
       .get(seed.itemId, seed.warehouseId) as {
-      quantity: number;
       quantity_physical: number;
       quantity_reserved: number;
       quantity_available: number;
     };
-    expect(balance.quantity).toBe(6);
+    expect(balance.quantity_physical).toBe(6);
     expect(balance.quantity_physical).toBe(6);
     expect(balance.quantity_reserved).toBe(0);
     expect(balance.quantity_available).toBe(6);
@@ -216,7 +215,7 @@ describe('S-4 correctBatchReconciliation keeps stock_balances in step', () => {
     expect(res.status).toBe(200);
 
     const balance = db
-      .prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+      .prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
       .get(seed.itemId, seed.warehouseId) as { quantity: number };
     const binTotal = db
       .prepare('SELECT COALESCE(SUM(quantity_physical), 0) AS total FROM batch_stock_by_location WHERE batch_id = ?')
@@ -240,7 +239,7 @@ describe('S-4 correctBatchReconciliation keeps stock_balances in step', () => {
     expect(res.status).toBe(200);
 
     const balance = db
-      .prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+      .prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
       .get(seed.itemId, seed.warehouseId) as { quantity: number };
     expect(balance.quantity).toBe(7);
   });
@@ -260,7 +259,7 @@ describe('S-4 correctBatchReconciliation keeps stock_balances in step', () => {
     expect(res.status).toBe(200);
 
     const balance = db
-      .prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+      .prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
       .get(first.itemId, first.warehouseId) as { quantity: number };
     // 7 (corrected first batch) + 5 (untouched second batch) = 12.
     expect(balance.quantity).toBe(12);
@@ -275,7 +274,7 @@ describe('S-4 correctBatchReconciliation keeps stock_balances in step', () => {
     const otherLocation = seedLocation(seed.warehouseId);
 
     const before = db
-      .prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+      .prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
       .get(seed.itemId, seed.warehouseId) as { quantity: number };
 
     const res = await correct({
@@ -288,7 +287,7 @@ describe('S-4 correctBatchReconciliation keeps stock_balances in step', () => {
     expect([400, 404]).toContain(res.status);
 
     const after = db
-      .prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+      .prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
       .get(seed.itemId, seed.warehouseId) as { quantity: number };
     expect(after.quantity).toBe(before.quantity);
 
@@ -314,7 +313,7 @@ describe('S-4 correctBatchReconciliation keeps stock_balances in step', () => {
 
     // No phantom balance in the foreign warehouse either.
     const foreignBalance = db
-      .prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+      .prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
       .get(seed.itemId, otherWarehouse) as { quantity: number } | undefined;
     expect(foreignBalance?.quantity ?? 0).toBe(0);
   });

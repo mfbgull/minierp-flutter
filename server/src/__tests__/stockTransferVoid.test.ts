@@ -93,10 +93,10 @@ describe('Stock transfer void (Phase 4)', () => {
 
   function balances(): { src: number; dst: number } {
     const src = (db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(itemId, fromWh) as { quantity: number }).quantity;
     const dstRow = db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(itemId, toWh) as { quantity: number } | undefined;
     return { src, dst: dstRow?.quantity ?? 0 };
   }

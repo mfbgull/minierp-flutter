@@ -394,14 +394,14 @@ describe('ACCT-008 D19 — Idempotency-Key is mandatory on canonical financial w
       .set('Idempotency-Key', k).send(transferBody);
     expect(first.status).toBe(201);
     const firstId = (first.body as { data: { out: { id: number } } }).data.out.id;
-    const before = db.prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+    const before = db.prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
       .get(raw, warehouseId) as { quantity: number };
 
     const second = await request(app).post('/api/inventory/stock-transfers').set('Cookie', authCookie)
       .set('Idempotency-Key', k).send(transferBody);
     expect(second.status).toBe(201);
     expect((second.body as { data: { out: { id: number } } }).data.out.id).toBe(firstId);
-    const after = db.prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+    const after = db.prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
       .get(raw, warehouseId) as { quantity: number };
     expect(after.quantity).toBe(before.quantity);
   });

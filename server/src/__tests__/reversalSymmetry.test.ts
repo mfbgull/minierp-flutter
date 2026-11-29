@@ -133,16 +133,16 @@ describe('PUR-001 — voiding a purchase reverses inventory exactly once', () =>
     const id = purchase(db, { qty: 10, cost: 50 });
 
     const balBefore = db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = 1 AND warehouse_id = 1',
-    ).get() as { quantity: number };
-    expect(Number(balBefore.quantity)).toBeCloseTo(10, 3);
+      'SELECT quantity_physical FROM stock_balances WHERE item_id = 1 AND warehouse_id = 1',
+    ).get() as { quantity_physical: number };
+    expect(Number(balBefore.quantity_physical)).toBeCloseTo(10, 3);
 
     PurchaseModel.void(id, 1, 'wrong purchase', db);
 
     const balAfter = db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = 1 AND warehouse_id = 1',
-    ).get() as { quantity: number };
-    expect(Number(balAfter.quantity)).toBeCloseTo(0, 3);
+      'SELECT quantity_physical FROM stock_balances WHERE item_id = 1 AND warehouse_id = 1',
+    ).get() as { quantity_physical: number };
+    expect(Number(balAfter.quantity_physical)).toBeCloseTo(0, 3);
 
     // The batch is retained for FK integrity but must not claim residual value.
     const batch = db.prepare(

@@ -79,8 +79,8 @@ function coverBatch(batchId: number, locationId: number, qty: number): void {
 /** Set the warehouse-level balance the residual branch subtracts from. */
 function setBalance(itemId: number, warehouseId: number, quantity: number): void {
   db.prepare(
-    `INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, ?)
-     ON CONFLICT(item_id, warehouse_id) DO UPDATE SET quantity = excluded.quantity`,
+    `INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)
+     ON CONFLICT(item_id, warehouse_id) DO UPDATE SET quantity_physical = excluded.quantity_physical`,
   ).run(itemId, warehouseId, quantity);
 }
 
@@ -108,9 +108,9 @@ describe('BUG-013 item 4: the flag-on sellable query never double counts', () =>
     // The warehouse balance matches the batch total, so the residual is zero.
     setBalance(itemId, wh, 10);
 
-    // If the residual deducted only the covered 6, the uncovered 4 would be
-    // counted twice: 6 from the bin branch plus 4 residual = 10, versus 14.
-    expect(sellable(itemId, wh)).toBeCloseTo(10, 3);
+    // D31: only the 6 bin units are sellable. The uncovered 4 stay in the
+    // master batch row but never enter the sellable total.
+    expect(sellable(itemId, wh)).toBeCloseTo(6, 3);
   });
 
   it('counts a batch whose bin warehouse differs from its own warehouse once', () => {
@@ -143,13 +143,11 @@ describe('BUG-013 item 4: the flag-on sellable query never double counts', () =>
       item_id: number; warehouse_id: number; sellable_qty: number;
     }>;
     const forThis = rows.filter((r) => r.item_id === itemId && r.warehouse_id === wh);
-    // One row for the pair, not two: the residual branch and the batch branch
-    // must never both emit the same (item, warehouse). getSellableAvailability
-    // groups by the pair, so a duplicate would already be summed; this asserts
-    // the real shape a caller iterates over.
+    // One row for the pair, not two. D31: only the covered 5 is sellable; the
+    // uncovered batch of 3 is not.
     expect(forThis).toHaveLength(1);
-    expect(forThis[0].sellable_qty).toBeCloseTo(8, 3);
+    expect(forThis[0].sellable_qty).toBeCloseTo(5, 3);
     // And the public read agrees.
-    expect(sellable(itemId, wh)).toBeCloseTo(8, 3);
+    expect(sellable(itemId, wh)).toBeCloseTo(5, 3);
   });
 });

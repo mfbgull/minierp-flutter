@@ -143,7 +143,7 @@ for (const featureOn of [false, true]) {
 describe('F3: R2 under-coverage is not masked by a non-sellable bin', () => {
   beforeAll(() => setFeatureEnabled(db, FLAG, false));
 
-  it('F3: sellable available < take while a BLOCKED bin inflates the sum -> warn', async () => {
+  it('F3: a BLOCKED bin cannot cover a take the sellable bins do not cover', async () => {
     const itemId = await createItem('F3 masked item', cookie);
     await purchaseStock(itemId, warehouseA, 10, 40, cookie, AS_OF);
     const batchId = batchIdOf(itemId, warehouseA);
@@ -155,10 +155,16 @@ describe('F3: R2 under-coverage is not masked by a non-sellable bin', () => {
     upsertBin(batchId, activeLoc, 2, 0, 'ACTIVE');
     upsertBin(batchId, blockedLoc, 5, 0, 'BLOCKED');
 
-    const { status, warnings } = await sellInvoice(itemId, 3, 'f3');
+    const { status } = await sellInvoice(itemId, 3, 'f3');
 
-    expect(status).toBe(201);
-    expect(JSON.stringify(warnings)).toMatch(/available/i);
+    // D31: sellable stock is the ACTIVE bins only (2). The BLOCKED bin (5)
+    // must not lend its quantity, so the sale is refused, not warned.
+    expect(status).toBe(400);
+    const binPhysical = (locationId: number): number => (db.prepare(
+      'SELECT quantity_physical AS physical FROM batch_stock_by_location WHERE batch_id = ? AND location_id = ?',
+    ).get(batchId, locationId) as { physical: number }).physical;
+    expect(binPhysical(activeLoc)).toBe(2);
+    expect(binPhysical(blockedLoc)).toBe(5);
   });
 });
 

@@ -140,7 +140,7 @@ describe('runStockCoverageReconciliation mismatches', () => {
         .run().lastInsertRowid
     );
     const balance = db.prepare(
-      `INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, ?)`
+      `INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)`
     );
     balance.run(underItem, warehouseId, 5);
     balance.run(overItem, warehouseId, 2);
@@ -152,43 +152,32 @@ describe('runStockCoverageReconciliation mismatches', () => {
     ).run(overItem, warehouseId);
   });
 
-  it('mints under-coverage and trims over-coverage, then stays idempotent', () => {
-    runStockCoverageReconciliation(db);
-
-    const under = db
-      .prepare(
-        `SELECT source_type, quantity_remaining, unit_cost FROM stock_batches
-         WHERE item_id = ?`
-      )
-      .get(underItem) as {
-      source_type: string;
-      quantity_remaining: number;
-      unit_cost: number;
-    };
-    expect(under).toEqual({ source_type: 'RECON', quantity_remaining: 5, unit_cost: 10 });
-
-    const over = db
-      .prepare(
-        `SELECT SUM(quantity_remaining) AS q FROM stock_batches WHERE item_id = ?`
-      )
-      .get(overItem) as { q: number };
-    expect(over.q).toBe(2);
-
-    const entry = db
-      .prepare(
-        `SELECT amount FROM journal_entries
-         WHERE reference_type = 'RECON' ORDER BY id DESC LIMIT 1`
-      )
-      .get() as { amount: number } | undefined;
-    expect(entry?.amount).toBe(50);
-
+  it('is a no-op once D31 drops stock_balances.quantity', () => {
+    // Migration 135 removes the column this repair compared with the batch
+    // layers. Nothing is left to reconcile, so it must not mint, trim or post.
     const batchesBefore = (
       db.prepare('SELECT COUNT(*) AS n FROM stock_batches').get() as { n: number }
     ).n;
+    const entriesBefore = (
+      db.prepare('SELECT COUNT(*) AS n FROM journal_entries').get() as { n: number }
+    ).n;
+
     runStockCoverageReconciliation(db);
+    runStockCoverageReconciliation(db);
+
     expect(
       (db.prepare('SELECT COUNT(*) AS n FROM stock_batches').get() as { n: number }).n
     ).toBe(batchesBefore);
+    expect(
+      (db.prepare('SELECT COUNT(*) AS n FROM journal_entries').get() as { n: number }).n
+    ).toBe(entriesBefore);
+    const balances = db
+      .prepare('SELECT item_id, quantity_physical FROM stock_balances ORDER BY item_id')
+      .all();
+    expect(balances).toEqual([
+      { item_id: underItem, quantity_physical: 5 },
+      { item_id: overItem, quantity_physical: 2 },
+    ]);
   });
 });
 

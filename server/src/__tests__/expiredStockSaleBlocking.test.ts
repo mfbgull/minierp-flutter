@@ -98,14 +98,13 @@ function seedItemWithBatches(freshQty: number, expiredQty: number): SeededItem {
   // ACTIVE location row. Sellability (expiry filtering) is applied at
   // read time, not in these columns.
   db.prepare(
-    `INSERT INTO stock_balances (item_id, warehouse_id, quantity, quantity_physical, quantity_reserved, quantity_available)
-     VALUES (?, ?, ?, ?, 0, ?)
+    `INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical, quantity_reserved, quantity_available)
+     VALUES (?, ?, ?, 0, ?)
      ON CONFLICT(item_id, warehouse_id) DO UPDATE SET
-       quantity = excluded.quantity,
        quantity_physical = excluded.quantity_physical,
        quantity_reserved = 0,
        quantity_available = excluded.quantity_available`
-  ).run(itemId, warehouseId, totalQty, totalQty, totalQty);
+  ).run(itemId, warehouseId, totalQty, totalQty);
 
   return { itemId, warehouseId, customerId, expiredBatchId, freshBatchId };
 }
@@ -137,11 +136,10 @@ function seedBatch(
 function refreshBalanceExtension(itemId: number, warehouseId: number): void {
   db.prepare(
     `UPDATE stock_balances SET
-       quantity = COALESCE((SELECT SUM(quantity_remaining) FROM stock_batches WHERE item_id = ? AND warehouse_id = ?), 0),
        quantity_physical = COALESCE((SELECT SUM(bsl.quantity_physical) FROM batch_stock_by_location bsl JOIN locations l ON bsl.location_id = l.id JOIN stock_batches sb ON sb.id = bsl.batch_id WHERE sb.item_id = ? AND l.warehouse_id = ?), 0),
        quantity_available = COALESCE((SELECT SUM(bsl.quantity_available) FROM batch_stock_by_location bsl JOIN locations l ON bsl.location_id = l.id JOIN stock_batches sb ON sb.id = bsl.batch_id WHERE sb.item_id = ? AND l.warehouse_id = ?), 0)
      WHERE item_id = ? AND warehouse_id = ?`
-  ).run(itemId, warehouseId, itemId, warehouseId, itemId, warehouseId, itemId, warehouseId);
+  ).run(itemId, warehouseId, itemId, warehouseId, itemId, warehouseId);
 }
 
 function refreshLocationRows(itemId: number, warehouseId: number): void {

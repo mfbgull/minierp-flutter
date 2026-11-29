@@ -126,7 +126,7 @@ describe('Invoice/SO cancellation reversal (C1 + C4)', () => {
     const { invoiceId, invoiceNo } = await createInvoice();
 
     const stockBefore = (db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(itemId, warehouseId) as { quantity: number }).quantity;
 
     const res = await request(app)
@@ -140,7 +140,7 @@ describe('Invoice/SO cancellation reversal (C1 + C4)', () => {
 
     // Stock restored (+2 units back)
     const stockAfter = (db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(itemId, warehouseId) as { quantity: number }).quantity;
     expect(stockAfter - stockBefore).toBeCloseTo(2, 2);
 
@@ -293,7 +293,7 @@ describe('Invoice/SO cancellation reversal (C1 + C4)', () => {
     const invoiceNo = (db.prepare('SELECT invoice_no FROM invoices WHERE id = ?').get(invoiceId) as { invoice_no: string }).invoice_no;
 
     const stockBefore = (db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(itemId, warehouseId) as { quantity: number }).quantity;
 
     const res = await request(app)
@@ -310,7 +310,7 @@ describe('Invoice/SO cancellation reversal (C1 + C4)', () => {
     // Full reversal: GL voided + stock restored + ledger cancellation row
     expect(activeLines('INVOICE', invoiceId)).toBe(0);
     const stockAfter = (db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(itemId, warehouseId) as { quantity: number }).quantity;
     expect(stockAfter - stockBefore).toBeCloseTo(1, 2);
     const cancelLedger = db.prepare(

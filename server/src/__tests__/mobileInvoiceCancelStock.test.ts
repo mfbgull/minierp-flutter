@@ -70,7 +70,7 @@ describe('TASK 17: mobile invoice cancellation restores stock', () => {
 
   function balanceQty(): number {
     return (db.prepare(
-      'SELECT COALESCE(SUM(quantity), 0) AS q FROM stock_balances WHERE item_id = ?'
+      'SELECT COALESCE(SUM(quantity_physical), 0) AS q FROM stock_balances WHERE item_id = ?'
     ).get(itemId) as { q: number }).q;
   }
 
@@ -232,7 +232,7 @@ describe('TASK 17 backfill: re-keys legacy mobile movements and restores cancell
     fixture.prepare(`INSERT INTO stock_batches (batch_no, item_id, warehouse_id, source_type, source_id,
                                                  quantity_original, quantity_remaining, unit_cost, received_date)
                      VALUES ('B1', 1, 1, 'PURCHASE', 1, 100, 90, 50, '2026-09-01')`).run(); // 10 consumed by invoice 7
-    fixture.prepare(`INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (1, 1, 90)`).run();
+    fixture.prepare(`INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (1, 1, 90)`).run();
     // Mobile path: StockMovementModel.recordBatchMovement prefixes the
     // remarks with the batch-consumption line and links batch_id — the sale
     // was keyed to the numeric invoice id '7' instead of its number.
@@ -265,7 +265,7 @@ describe('TASK 17 backfill: re-keys legacy mobile movements and restores cancell
     ).get('B1') as { q: number };
     expect(batch.q).toBe(100);
     const bal = fixture.prepare(
-      'SELECT quantity AS q FROM stock_balances WHERE item_id = 1 AND warehouse_id = 1'
+      'SELECT quantity_physical AS q FROM stock_balances WHERE item_id = 1 AND warehouse_id = 1'
     ).get() as { q: number };
     expect(bal.q).toBe(100);
     const cancelMov = fixture.prepare(
@@ -294,7 +294,7 @@ describe('TASK 17 backfill: re-keys legacy mobile movements and restores cancell
     ).get() as { c: number };
     expect(liveCancel.c).toBe(0);
     const bal = fixture.prepare(
-      'SELECT quantity AS q FROM stock_balances WHERE item_id = 1 AND warehouse_id = 1'
+      'SELECT quantity_physical AS q FROM stock_balances WHERE item_id = 1 AND warehouse_id = 1'
     ).get() as { q: number };
     expect(bal.q).toBe(100); // only invoice 7's 10 units restored
   });

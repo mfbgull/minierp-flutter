@@ -125,7 +125,7 @@ describe('BUG-013: a voided return keeps invariants A-J under either flag', () =
 
       // Invariant E: the two stock sources must agree after the void.
       const bal = db
-        .prepare('SELECT COALESCE(SUM(quantity), 0) AS q FROM stock_balances WHERE item_id = ?')
+        .prepare('SELECT COALESCE(SUM(quantity_physical), 0) AS q FROM stock_balances WHERE item_id = ?')
         .get(itemId) as { q: number };
       const batches = db
         .prepare('SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches WHERE item_id = ?')

@@ -380,28 +380,31 @@ describe('Decision 2: a line with no recorded draw requires a chosen bin', () =>
     expect(returnedQtyOf(lineId)).toBe(0);
   });
 
-  it('negative control: an unbatched legacy line needs no bin choice', async () => {
+  it('negative control: an unbatched legacy balance cannot be sold at all', async () => {
     setFeatureEnabled(db, FLAG, true);
     seq += 1;
     const item = await createItem(`BIN-LEGACY-${Date.now()}-${seq}`, cookie);
-    // Opening stock that predates batch costing: a balance with no batch rows.
+    // D31: opening stock lives in bins after migration 127. A balance with no
+    // batch rows is not stock, so the sale is refused before any return logic.
     db.prepare(
-      `INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, 10)
-       ON CONFLICT(item_id, warehouse_id) DO UPDATE SET quantity = 10`,
+      `INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, 10)
+       ON CONFLICT(item_id, warehouse_id) DO UPDATE SET quantity_physical = 10`,
     ).run(item, warehouseA);
 
-    const { invoiceId, lineId } = await sellFifo(item, 2, 'legacy');
+    const before = (db.prepare('SELECT COUNT(*) AS c FROM invoices').get() as { c: number }).c;
+    const res = await request(app)
+      .post('/api/invoices')
+      .set('Cookie', cookie)
+      .set('Idempotency-Key', nextIdemKey(`bin-legacy-${seq}`))
+      .send({
+        customer_id: customerId,
+        invoice_date: AS_OF,
+        warehouse_id: warehouseA,
+        items: [{ item_id: item, quantity: 2, unit_price: 50, tax_rate: 0 }],
+      });
 
-    // Nothing was drawn from a bin, so there is no bin to name and no bin to
-    // touch: the return is accepted and only the balance movement is written.
-    const res = await returnRaw(invoiceId, {
-      items: [{ invoice_item_id: lineId, return_quantity: 1 }],
-      reason: 'legacy unbatched return',
-    }, 'legacy');
-
-    expect(res.status).toBe(200);
-    expect(returnBatchRows(invoiceId)).toEqual([]);
-    expect(returnedQtyOf(lineId)).toBe(1);
+    expect(res.status).toBe(400);
+    expect((db.prepare('SELECT COUNT(*) AS c FROM invoices').get() as { c: number }).c).toBe(before);
   });
 });
 
@@ -560,9 +563,11 @@ describe('Feature flag off: the bin ledger is written and never inferred', () =>
     setFeatureEnabled(db, FLAG, false);
     try {
       const { item, b1, r2, dl } = await twoRackBins('flagoff-nodraw');
-      dropMirror(b1);
 
       const { invoiceId, lineId } = await sellFifo(item, 4, 'flagoff-nodraw');
+      // D31: the sale needs bins, so the no-draw state is made by forgetting
+      // the draw ledger, not by deleting the stock's own rows.
+      db.prepare('DELETE FROM invoice_item_bin_consumption WHERE invoice_item_id = ?').run(lineId);
       expect(drawsOf(lineId)).toEqual([]);
 
       const refused = await returnRaw(invoiceId, {
@@ -575,6 +580,7 @@ describe('Feature flag off: the bin ledger is written and never inferred', () =>
       expect(binRow(b1, dl)).toEqual({ physical: 0, reserved: 0, available: 0 });
       expect(returnBatchRows(invoiceId)).toEqual([]);
 
+      const rackBefore = binRow(b1, r2) as { physical: number; reserved: number; available: number };
       const chosen = await returnRaw(invoiceId, {
         items: [{ invoice_item_id: lineId, return_quantity: 2, location_id: r2 }],
         reason: 'user chose the second rack',
@@ -582,7 +588,11 @@ describe('Feature flag off: the bin ledger is written and never inferred', () =>
 
       expect(chosen.status).toBe(200);
       expect(returnBatchRows(invoiceId)).toEqual([{ batch_id: b1, location_id: r2, quantity: 2 }]);
-      expect(binRow(b1, r2)).toEqual({ physical: 2, reserved: 0, available: 2 });
+      expect(binRow(b1, r2)).toEqual({
+        physical: rackBefore.physical + 2,
+        reserved: 0,
+        available: rackBefore.available + 2,
+      });
       expect(binRow(b1, dl)).toEqual({ physical: 0, reserved: 0, available: 0 });
     } finally {
       setFeatureEnabled(db, FLAG, true);

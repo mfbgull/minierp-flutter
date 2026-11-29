@@ -10,9 +10,15 @@ describe('company current stock', () => {
     try {
       db.exec(`
         CREATE TABLE items (id INTEGER PRIMARY KEY, item_code TEXT, item_name TEXT, unit_of_measure TEXT, company_id INTEGER);
-        CREATE TABLE stock_batches (item_id INTEGER, quantity_remaining REAL, unit_cost REAL);
+        CREATE TABLE warehouses (id INTEGER PRIMARY KEY, warehouse_code TEXT, is_active INTEGER);
+        CREATE TABLE locations (id INTEGER PRIMARY KEY, warehouse_id INTEGER, location_code TEXT);
+        CREATE TABLE stock_batches (id INTEGER PRIMARY KEY, item_id INTEGER, quantity_remaining REAL, unit_cost REAL);
+        CREATE TABLE batch_stock_by_location (batch_id INTEGER, location_id INTEGER, quantity_physical REAL, status_override TEXT);
         INSERT INTO items VALUES (1, 'A', 'Apple', 'Kg', 1), (2, 'B', 'Bottle', 'Nos', 1), (3, 'C', 'Other', 'Kg', 2), (4, 'D', 'Sold Out', 'Nos', 1);
-        INSERT INTO stock_batches VALUES (1, 2, 10), (1, 3, 20), (1, 0, 900), (2, 4, 5), (3, 100, 100);
+        INSERT INTO warehouses VALUES (1, 'MAIN', 1);
+        INSERT INTO locations VALUES (1, 1, 'DEFAULT');
+        INSERT INTO stock_batches VALUES (1, 1, 2, 10), (2, 1, 3, 20), (3, 1, 0, 900), (4, 2, 4, 5), (5, 3, 100, 100);
+        INSERT INTO batch_stock_by_location VALUES (1, 1, 2, NULL), (2, 1, 3, NULL), (3, 1, 0, NULL), (4, 1, 4, NULL), (5, 1, 100, NULL);
       `);
       const report = getCompanyStock(1, 1, 1, db);
       expect(report.rows).toEqual([{ item_id: 1, item_code: 'A', item_name: 'Apple', unit_of_measure: 'Kg', quantity: 5, stock_value: 80 }]);
@@ -32,21 +38,25 @@ describe('company current stock', () => {
       db.exec(`
         CREATE TABLE items (id INTEGER PRIMARY KEY, item_code TEXT, item_name TEXT, unit_of_measure TEXT, company_id INTEGER);
         CREATE TABLE warehouses (id INTEGER PRIMARY KEY, warehouse_code TEXT, is_active INTEGER);
-        CREATE TABLE stock_batches (id INTEGER PRIMARY KEY, item_id INTEGER, warehouse_id INTEGER,
+        CREATE TABLE locations (id INTEGER PRIMARY KEY, warehouse_id INTEGER, location_code TEXT);
+        CREATE TABLE stock_batches (id INTEGER PRIMARY KEY, item_id INTEGER,
           quantity_remaining REAL, unit_cost REAL, expiry_date TEXT, halted INTEGER);
         CREATE TABLE stock_reservations (batch_id INTEGER, quantity_reserved REAL, status TEXT);
         CREATE TABLE settings (key TEXT, value TEXT);
-        CREATE TABLE batch_stock_by_location (batch_id INTEGER, quantity_physical REAL, status_override TEXT);
+        CREATE TABLE batch_stock_by_location (batch_id INTEGER, location_id INTEGER, quantity_physical REAL, status_override TEXT);
         INSERT INTO items VALUES (1, 'A', 'Apple', 'Kg', 1);
         INSERT INTO warehouses VALUES (1, 'MAIN', 1), (2, 'EXPIRED', 1);
+        INSERT INTO locations VALUES (1, 1, 'DEFAULT'), (2, 2, 'DEFAULT'), (3, 1, 'DAMAGED');
         INSERT INTO stock_batches VALUES
-          (1, 1, 1, 10, 2, '2099-01-01', 0),
-          (2, 1, 1, 5, 3, '2020-01-01', 0),
-          (3, 1, 1, 4, 4, NULL, 1),
-          (4, 1, 2, 3, 5, NULL, 0);
+          (1, 1, 10, 2, '2099-01-01', 0),
+          (2, 1, 5, 3, '2020-01-01', 0),
+          (3, 1, 4, 4, NULL, 1),
+          (4, 1, 3, 5, NULL, 0);
         INSERT INTO stock_reservations VALUES (1, 2, 'ACTIVE'), (1, 1, 'RELEASED');
         INSERT INTO settings VALUES ('feature_batch_locations', '1');
-        INSERT INTO batch_stock_by_location VALUES (1, 1, 'DAMAGED');
+        INSERT INTO batch_stock_by_location VALUES
+          (1, 1, 9, NULL), (1, 3, 1, 'DAMAGED'),
+          (2, 1, 5, NULL), (3, 1, 4, NULL), (4, 2, 3, NULL);
       `);
       const report = getCompanyStock(1, 1, 10, db);
       // sellable 10 x 2; reservation 2; expired warehouse 3 x 5; damaged 1 x 2.

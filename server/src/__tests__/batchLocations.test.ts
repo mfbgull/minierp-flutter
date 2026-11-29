@@ -276,8 +276,8 @@ describe('7.4 FEFO/FIFO skips non-ACTIVE locations', () => {
     setBatchStatusOverride(db, b1, defaultLoc, 'QUARANTINED');
 
     db.prepare(
-      `INSERT INTO stock_balances (item_id,warehouse_id,quantity,quantity_physical,quantity_reserved,quantity_available)
-       VALUES (1,1,25,25,0,25)`
+      `INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical,quantity_reserved,quantity_available)
+       VALUES (1,1,25,0,25)`
     ).run();
     db.prepare(`UPDATE items SET current_stock=25 WHERE id=1`).run();
 
@@ -313,7 +313,7 @@ describe('7.9 backfill: one location row per existing batch', () => {
       `INSERT INTO stock_batches (batch_no,item_id,warehouse_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date)
        VALUES ('OLD-2',1,1,'PURCHASE',2,30,30,6,'2026-02-01')`
     ).run();
-    db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity) VALUES (1,1,50)`).run();
+    db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical) VALUES (1,1,50)`).run();
 
     const inserted1 = runBackfillBatchLocations(db);
     expect(inserted1).toBe(2);
@@ -346,7 +346,7 @@ describe('7.10 feature flag off vs on behavior', () => {
     const db = createFixture();
     // Flag off (default from migration)
     const batchId = seedBatch(db, { batchNo: 'B1', qty: 50 });
-    db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity) VALUES (1,1,50)`).run();
+    db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical) VALUES (1,1,50)`).run();
     db.prepare(`UPDATE items SET current_stock=50 WHERE id=1`).run();
 
     const consumption = StockMovementModel.consumeFromOldestBatches(1, 1, 10, db);
@@ -371,8 +371,8 @@ describe('7.10 feature flag off vs on behavior', () => {
     setFeatureEnabled(db, 'feature_batch_locations', true);
     const batchId = seedBatch(db, { batchNo: 'B1', qty: 50 });
     db.prepare(
-      `INSERT INTO stock_balances (item_id,warehouse_id,quantity,quantity_physical,quantity_reserved,quantity_available)
-       VALUES (1,1,50,50,0,50)`
+      `INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical,quantity_reserved,quantity_available)
+       VALUES (1,1,50,0,50)`
     ).run();
     db.prepare(`UPDATE items SET current_stock=50 WHERE id=1`).run();
 

@@ -21,7 +21,7 @@ describe('read-only reconciliation CLI', () => {
     db.exec(`
       CREATE TABLE items(id INTEGER PRIMARY KEY,item_code TEXT,item_name TEXT);
       CREATE TABLE warehouses(id INTEGER PRIMARY KEY,warehouse_name TEXT);
-      CREATE TABLE stock_balances(item_id INTEGER,warehouse_id INTEGER,quantity REAL);
+      CREATE TABLE stock_balances(item_id INTEGER,warehouse_id INTEGER,quantity_physical REAL);
       CREATE TABLE stock_batches(item_id INTEGER,warehouse_id INTEGER,quantity_remaining REAL);
       CREATE TABLE stock_movements(id INTEGER PRIMARY KEY,item_id INTEGER,movement_no TEXT,movement_type TEXT,
         quantity REAL,unit_cost REAL,batch_id INTEGER,reference_doctype TEXT,reference_docno TEXT,movement_date TEXT);

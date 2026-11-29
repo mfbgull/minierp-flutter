@@ -1,6 +1,5 @@
 import type Database from 'better-sqlite3';
 import StockMovementModel from './StockMovement';
-import { isFeatureEnabled } from '../utils/featureFlags';
 import { BusinessRuleError } from '../utils/businessRuleError';
 
 type Layer = { batch_id: number | null; location_id: number | null; quantity: number; unit_cost: number };
@@ -13,7 +12,7 @@ export function countConsumptionUnitCost(consumption: Array<{ consumed: number; 
 }
 
 export function consumeSurplusCountBins(db: Database.Database, batchId: number, warehouseId: number, quantity: number): void {
-  if (!isFeatureEnabled(db, 'feature_batch_locations')) return;
+  // D31: bins are the only stock source, so this must run in both flag states.
   const bins = db.prepare(`SELECT b.id,b.quantity_available FROM batch_stock_by_location b
     JOIN locations l ON l.id=b.location_id WHERE b.batch_id=? AND l.warehouse_id=? ORDER BY b.id`)
     .all(batchId, warehouseId) as Array<{ id: number; quantity_available: number }>;
@@ -27,11 +26,10 @@ export function consumeSurplusCountBins(db: Database.Database, batchId: number, 
 }
 
 export function consumeCountLayers(db: Database.Database, itemId: number, warehouseId: number, quantity: number, date: string) {
-  const locations = isFeatureEnabled(db, 'feature_batch_locations')
-    ? db.prepare(`SELECT b.batch_id,b.location_id,b.quantity_physical AS quantity,s.unit_cost
+  // D31: bins are the only stock source; no flag branch.
+  const locations = db.prepare(`SELECT b.batch_id,b.location_id,b.quantity_physical AS quantity,s.unit_cost
         FROM batch_stock_by_location b JOIN stock_batches s ON s.id=b.batch_id JOIN locations l ON l.id=b.location_id
-        WHERE s.item_id=? AND l.warehouse_id=?`).all(itemId, warehouseId) as Layer[]
-    : [];
+        WHERE s.item_id=? AND l.warehouse_id=?`).all(itemId, warehouseId) as Layer[];
   const consumption = StockMovementModel.consumeFromOldestBatches(itemId, warehouseId, quantity, db, date);
   const layers: Layer[] = consumption.map(c => ({ batch_id: c.batchId, location_id: null, quantity: c.consumed, unit_cost: c.unitCost }));
   for (const loc of locations) {

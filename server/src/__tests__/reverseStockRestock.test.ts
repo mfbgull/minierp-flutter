@@ -53,7 +53,7 @@ async function api(method: 'get' | 'post' | 'put' | 'delete', url: string, body?
 
 function stockOf(itemId: number): number {
   return Number(
-    (db.prepare('SELECT COALESCE(SUM(quantity),0) q FROM stock_balances WHERE item_id = ?')
+    (db.prepare('SELECT COALESCE(SUM(quantity_physical),0) q FROM stock_balances WHERE item_id = ?')
       .get(itemId) as { q: number }).q
   );
 }

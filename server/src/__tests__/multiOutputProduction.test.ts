@@ -93,7 +93,7 @@ async function stock(
 
 function balance(itemId: number, wh: number): number {
   const row = db
-    .prepare(`SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`)
+    .prepare(`SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`)
     .get(itemId, wh) as { quantity: number } | undefined;
   return row ? Number(row.quantity) : 0;
 }

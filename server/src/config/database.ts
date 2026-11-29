@@ -1606,8 +1606,13 @@ export function runBatchSourceTypeRebuild(targetDb: Database.Database = db): voi
 }
 
 export function runStockCoverageReconciliation(targetDb: Database.Database = db): void {
+  // D31: migration 135 removes stock_balances.quantity. This repair compared
+  // that column with the batch layers; after the drop there is nothing to
+  // compare, so it is a no-op. The bin table is the single source.
+  const balanceCols = (targetDb.prepare("SELECT name FROM pragma_table_info('stock_balances')").all() as Array<{ name: string }>).map(c => c.name);
+  if (!balanceCols.includes('quantity')) return;
   // One-off reconciliation of known live drift (inventory-integrity Phase 4):
-  // stock_batches coverage must equal stock_balances.quantity per
+  // stock_batches coverage must equal the legacy stock_balances.quantity per
   // (item, warehouse) before the INV-21 CHECK constraints can be applied.
   //  - Over-coverage: trimmed FIFO-newest-first.
   //  - Under-coverage: a RECON layer is minted at the warehouse's inbound
@@ -1699,6 +1704,9 @@ export function runStockCoverageReconciliation(targetDb: Database.Database = db)
 }
 
 function runStockInvariantChecksRebuild(): void {
+  // D31: after migration 135 the legacy quantity column is gone. Migration 135
+  // rebuilds the table with the INV-21 CHECK constraints itself, so skip here.
+  if (!columnExists('stock_balances', 'quantity')) return;
   // INV-21: make negative stock and over-covered batches unrepresentable.
   // Table rebuilds (FK off) adding CHECK constraints:
   //   stock_balances:    quantity >= 0
@@ -2478,6 +2486,7 @@ export function applyPendingMigrations(): void {
   runLedgered('132_stock_balance_mirror_from_bins.sql');
   runLedgered('133_owner_withdrawal_bin_consumption.sql');
   runLedgered('134_owner_withdrawal_consumption.sql');
+  runLedgered('135_drop_legacy_stock_columns.sql', undefined, { noTxn: true });
   runLedgered('fn.runIdempotencyResponseWarningsMigration', runIdempotencyResponseWarningsMigration);
   // Boot-time guard (spec §4.1): the restocking-fee posting resolves 4150 at
   // return time — a legacy COA predating GL foundation must fail the boot
@@ -3448,13 +3457,21 @@ export interface StockDiscrepancy {
 
 /** Read-only comparison of stock_balances vs SUM(stock_movements). */
 export function getStockDiscrepancies(): StockDiscrepancy[] {
+  // Boot order: on a fresh database this can run before the mirror columns
+  // exist. There is no stock to check at that point, so skip the read. The
+  // legacy `quantity` column is gone (migration 135), so the physical mirror
+  // is the only column this check may name.
+  const hasPhysical = Boolean(db.prepare(
+    "SELECT 1 FROM pragma_table_info('stock_balances') WHERE name = 'quantity_physical'"
+  ).get());
+  if (!hasPhysical) return [];
   const rows = db.prepare(`
     SELECT
       sm.item_id,
       i.item_code,
       sm.warehouse_id,
       w.warehouse_code,
-      sb.quantity AS balance_quantity,
+      sb.quantity_physical AS balance_quantity,
       COALESCE(SUM(sm.quantity), 0) AS movement_sum
     FROM stock_movements sm
     JOIN items i ON i.id = sm.item_id
@@ -3462,7 +3479,7 @@ export function getStockDiscrepancies(): StockDiscrepancy[] {
     LEFT JOIN stock_balances sb
       ON sb.item_id = sm.item_id AND sb.warehouse_id = sm.warehouse_id
     GROUP BY sm.item_id, sm.warehouse_id
-    HAVING ABS(COALESCE(sb.quantity, 0) - COALESCE(SUM(sm.quantity), 0)) > 0.0005
+    HAVING ABS(COALESCE(sb.quantity_physical, 0) - COALESCE(SUM(sm.quantity), 0)) > 0.0005
     ORDER BY sm.item_id, sm.warehouse_id
   `).all() as StockDiscrepancy[];
   return rows;

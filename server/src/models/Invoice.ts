@@ -576,15 +576,15 @@ class InvoiceModel {
     if (explicitWarehouseId) {
       // Validate stock at the explicit warehouse
       const balance = db.prepare(`
-        SELECT warehouse_id, quantity
+        SELECT warehouse_id, quantity_physical
         FROM stock_balances
         WHERE item_id = ? AND warehouse_id = ?
-      `).get(itemId, explicitWarehouseId) as { warehouse_id: number; quantity: number } | undefined;
+      `).get(itemId, explicitWarehouseId) as { warehouse_id: number; quantity_physical: number } | undefined;
 
-      if (!balance || balance.quantity < requestedQty) {
+      if (!balance || balance.quantity_physical < requestedQty) {
         logger.warn(
           `Insufficient stock for item ${itemId} at warehouse ${explicitWarehouseId}: ` +
-          `available=${balance?.quantity ?? 0}, requested=${requestedQty}. Proceeding anyway.`
+          `available=${balance?.quantity_physical ?? 0}, requested=${requestedQty}. Proceeding anyway.`
         );
       }
       return explicitWarehouseId;

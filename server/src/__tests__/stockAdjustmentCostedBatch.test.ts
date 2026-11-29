@@ -95,7 +95,7 @@ describe('H10 — Positive adjustments create costed batches', () => {
     const itemId = createItem(db, 'H10-NEG-1', 20);
     const whId = mainWhId(db);
 
-    db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity) VALUES (?,?,?)`).run(itemId, whId, 100);
+    db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical) VALUES (?,?,?)`).run(itemId, whId, 100);
     db.prepare(`UPDATE items SET current_stock = 100 WHERE id = ?`).run(itemId);
 
     StockMovementModel.recordMovement({
@@ -305,7 +305,7 @@ describe('H10 — Negative adjustment without batch does not break FIFO', () => 
     const itemId = createItem(db, 'H10-NEGFIFO-1', 10);
     const whId = mainWhId(db);
 
-    db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity) VALUES (?,?,?)`).run(itemId, whId, 50);
+    db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical) VALUES (?,?,?)`).run(itemId, whId, 50);
     db.prepare(`UPDATE items SET current_stock = 50 WHERE id = ?`).run(itemId);
 
     StockMovementModel.recordMovement({
@@ -317,9 +317,9 @@ describe('H10 — Negative adjustment without batch does not break FIFO', () => 
     }, 1, db);
 
     const bal = db.prepare(`
-      SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?
-    `).get(itemId, whId) as { quantity: number };
-    expect(bal.quantity).toBe(30);
+      SELECT quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?
+    `).get(itemId, whId) as { quantity_physical: number };
+    expect(bal.quantity_physical).toBe(30);
 
     const batches = db.prepare(`
       SELECT COUNT(*) as cnt FROM stock_batches WHERE item_id = ?

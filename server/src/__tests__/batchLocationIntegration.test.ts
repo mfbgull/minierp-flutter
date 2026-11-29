@@ -51,8 +51,8 @@ function seedStock(db: Database.Database, qty: number, cost = 10): number {
   const locId = (db.prepare(`SELECT id FROM locations WHERE warehouse_id=1 AND location_code='DEFAULT'`).get() as { id: number }).id;
   db.prepare(`INSERT INTO batch_stock_by_location (batch_id,location_id,quantity_physical,quantity_reserved,quantity_available) VALUES (?,?,?,0,?)`)
     .run(batchId, locId, qty, qty);
-  db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity,quantity_physical,quantity_reserved,quantity_available) VALUES (1,1,?,?,?,?)`)
-    .run(qty, qty, 0, qty);
+  db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical,quantity_reserved,quantity_available) VALUES (1,1,?,?,?)`)
+    .run(qty, 0, qty);
   db.prepare(`UPDATE items SET current_stock=? WHERE id=1`).run(qty);
   return batchId;
 }
@@ -78,7 +78,7 @@ describe('7.5 purchase return consumes and voids per-location quantities', () =>
     expect(loc.quantity_physical).toBe(6);
     let master = db.prepare(`SELECT quantity_remaining FROM stock_batches WHERE id=?`).get(batchId) as { quantity_remaining: number };
     expect(master.quantity_remaining).toBe(6);
-    let bal = db.prepare(`SELECT quantity, quantity_available FROM stock_balances WHERE item_id=1 AND warehouse_id=1`).get() as { quantity: number; quantity_available: number };
+    let bal = db.prepare(`SELECT quantity_physical AS quantity, quantity_available FROM stock_balances WHERE item_id=1 AND warehouse_id=1`).get() as { quantity: number; quantity_available: number };
     expect(bal.quantity).toBe(6);
 
     // location_id recorded in the consumption ledger
@@ -92,7 +92,7 @@ describe('7.5 purchase return consumes and voids per-location quantities', () =>
     expect(loc.quantity_physical).toBe(10);
     master = db.prepare(`SELECT quantity_remaining FROM stock_batches WHERE id=?`).get(batchId) as { quantity_remaining: number };
     expect(master.quantity_remaining).toBe(10);
-    bal = db.prepare(`SELECT quantity, quantity_available FROM stock_balances WHERE item_id=1 AND warehouse_id=1`).get() as { quantity: number; quantity_available: number };
+    bal = db.prepare(`SELECT quantity_physical AS quantity, quantity_available FROM stock_balances WHERE item_id=1 AND warehouse_id=1`).get() as { quantity: number; quantity_available: number };
     expect(bal.quantity).toBe(10);
   });
 });
@@ -109,7 +109,7 @@ describe('7.6 invoice return restores per-location quantities', () => {
     db.prepare(`INSERT INTO stock_movements (movement_no,item_id,warehouse_id,movement_type,quantity,unit_cost,reference_doctype,reference_docno,movement_date,created_by,batch_id) VALUES ('MV-1',1,1,'SALE',-4,10,'Invoice',?,'2026-07-02',1,?)`).run(invoiceNo, batchId);
     db.prepare(`UPDATE batch_stock_by_location SET quantity_physical=6, quantity_available=6 WHERE batch_id=?`).run(batchId);
     db.prepare(`UPDATE stock_batches SET quantity_remaining=6 WHERE id=?`).run(batchId);
-    db.prepare(`UPDATE stock_balances SET quantity=6, quantity_physical=6, quantity_available=6 WHERE item_id=1 AND warehouse_id=1`).run();
+    db.prepare(`UPDATE stock_balances SET quantity_physical=6, quantity_available=6 WHERE item_id=1 AND warehouse_id=1`).run();
 
     InvoiceModel.reverseStockForItems(
       db,
@@ -152,9 +152,9 @@ describe('7.7 transfer void restores source and destination locations', () => {
     // Simulate a completed transfer: 4 out of WH1, 4 into WH2
     db.prepare(`UPDATE batch_stock_by_location SET quantity_physical=6, quantity_available=6 WHERE batch_id=?`).run(batchId);
     db.prepare(`UPDATE stock_batches SET quantity_remaining=6 WHERE id=?`).run(batchId);
-    db.prepare(`UPDATE stock_balances SET quantity=6, quantity_physical=6, quantity_available=6 WHERE item_id=1 AND warehouse_id=1`).run();
+    db.prepare(`UPDATE stock_balances SET quantity_physical=6, quantity_available=6 WHERE item_id=1 AND warehouse_id=1`).run();
     db.prepare(`INSERT INTO batch_stock_by_location (batch_id,location_id,quantity_physical,quantity_reserved,quantity_available) VALUES (?,?,4,0,4)`).run(batchId, dstLoc);
-    db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity,quantity_physical,quantity_reserved,quantity_available) VALUES (1,2,4,4,0,4)`).run();
+    db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical,quantity_reserved,quantity_available) VALUES (1,2,4,0,4)`).run();
 
     // Transfer legs as movements; the IN leg pairs with the OUT leg via
     // reference_docno = out movement_no.
@@ -182,7 +182,7 @@ describe('7.8 physical count correction updates location quantities', () => {
 
     let loc = db.prepare(`SELECT quantity_physical FROM batch_stock_by_location WHERE batch_id=? AND location_id=?`).get(batchId, locId) as { quantity_physical: number };
     expect(loc.quantity_physical).toBe(8);
-    let bal = db.prepare(`SELECT quantity FROM stock_balances WHERE item_id=1 AND warehouse_id=1`).get() as { quantity: number };
+    let bal = db.prepare(`SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id=1 AND warehouse_id=1`).get() as { quantity: number };
     expect(bal.quantity).toBe(8);
 
     // Correct the count upward: 10 counted → surplus 2 restored
@@ -190,7 +190,7 @@ describe('7.8 physical count correction updates location quantities', () => {
 
     loc = db.prepare(`SELECT quantity_physical FROM batch_stock_by_location WHERE batch_id=? AND location_id=?`).get(batchId, locId) as { quantity_physical: number };
     expect(loc.quantity_physical).toBe(10);
-    bal = db.prepare(`SELECT quantity FROM stock_balances WHERE item_id=1 AND warehouse_id=1`).get() as { quantity: number };
+    bal = db.prepare(`SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id=1 AND warehouse_id=1`).get() as { quantity: number };
     expect(bal.quantity).toBe(10);
   });
 });

@@ -124,8 +124,8 @@ describe('Goods receipt void (Phase 4)', () => {
 
     // Sanity: receipt added stock and completed the PO.
     const balBefore = (db.prepare(
-      `SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`
-    ).get(po.itemId, po.warehouseId) as { quantity: number }).quantity;
+      `SELECT quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`
+    ).get(po.itemId, po.warehouseId) as { quantity_physical: number }).quantity_physical;
     expect(balBefore).toBeCloseTo(10, 6);
     expect((db.prepare(`SELECT status FROM purchase_orders WHERE id = ?`).get(po.poId) as { status: string }).status)
       .toBe('Completed');
@@ -139,8 +139,8 @@ describe('Goods receipt void (Phase 4)', () => {
 
     // Stock balance restored to 0.
     const balAfter = (db.prepare(
-      `SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`
-    ).get(po.itemId, po.warehouseId) as { quantity: number }).quantity;
+      `SELECT quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`
+    ).get(po.itemId, po.warehouseId) as { quantity_physical: number }).quantity_physical;
     expect(balAfter).toBeCloseTo(0, 6);
 
     // Batch layers zeroed but retained (append-only audit).
@@ -216,8 +216,8 @@ describe('Goods receipt void (Phase 4)', () => {
 
     // State untouched.
     const bal = (db.prepare(
-      `SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`
-    ).get(po.itemId, po.warehouseId) as { quantity: number }).quantity;
+      `SELECT quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`
+    ).get(po.itemId, po.warehouseId) as { quantity_physical: number }).quantity_physical;
     expect(bal).toBeCloseTo(10, 6);
     const gr = db.prepare(`SELECT voided_at FROM goods_receipts WHERE id = ?`).get(receiptId) as { voided_at: string | null };
     expect(gr.voided_at).toBeNull();
@@ -263,7 +263,7 @@ describe('FK-delete 400s (Phase 4)', () => {
       VALUES ('FK-ITEM', 'FK Item', 'pcs', 0, 1)
     `).run();
     db.prepare(`
-      INSERT INTO stock_balances (item_id, warehouse_id, quantity)
+      INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical)
       VALUES (?, ?, 3)
     `).run(item.lastInsertRowid, warehouseId);
 

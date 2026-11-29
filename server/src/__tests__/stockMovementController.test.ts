@@ -65,8 +65,11 @@ describe('inventoryController.createStockMovement', () => {
     batches: Array<{ quantity: number; unitCost?: number }>,
   ): void {
     let total = 0;
+    // D31: the bin rows are the source of truth, so each seeded batch needs one.
+    db.prepare(`INSERT OR IGNORE INTO locations (warehouse_id, location_code, location_name) VALUES (?, 'DEFAULT', 'Default')`).run(warehouseId);
+    const loc = db.prepare(`SELECT id FROM locations WHERE warehouse_id = ? AND location_code = 'DEFAULT'`).get(warehouseId) as { id: number };
     batches.forEach((batch, index) => {
-      db.prepare(
+      const inserted = db.prepare(
         `INSERT INTO stock_batches (
            batch_no, item_id, warehouse_id, source_type, source_id,
            quantity_original, quantity_remaining, unit_cost, received_date
@@ -80,21 +83,25 @@ describe('inventoryController.createStockMovement', () => {
         batch.quantity,
         batch.unitCost ?? 10,
       );
+      db.prepare(
+        `INSERT INTO batch_stock_by_location (batch_id, location_id, quantity_physical, quantity_reserved, quantity_available)
+         VALUES (?, ?, ?, 0, ?)`,
+      ).run(inserted.lastInsertRowid, loc.id, batch.quantity, batch.quantity);
       total += batch.quantity;
     });
 
     const existing = db
       .prepare(
-        'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?',
+        'SELECT quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?',
       )
-      .get(itemId, warehouseId) as { quantity: number } | undefined;
+      .get(itemId, warehouseId) as { quantity_physical: number } | undefined;
     if (existing) {
       db.prepare(
-        'UPDATE stock_balances SET quantity = ? WHERE item_id = ? AND warehouse_id = ?',
-      ).run(existing.quantity + total, itemId, warehouseId);
+        'UPDATE stock_balances SET quantity_physical = ? WHERE item_id = ? AND warehouse_id = ?',
+      ).run(existing.quantity_physical + total, itemId, warehouseId);
     } else {
       db.prepare(
-        'INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, ?)',
+        'INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)',
       ).run(itemId, warehouseId, total);
     }
   }

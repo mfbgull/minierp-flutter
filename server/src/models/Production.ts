@@ -283,11 +283,11 @@ class ProductionModel {
 
         for (const input of input_items) {
           const stockBalance = db.prepare(`
-            SELECT quantity FROM stock_balances
+            SELECT quantity_physical FROM stock_balances
             WHERE item_id = ? AND warehouse_id = ?
-          `).get(input.item_id, materialsWarehouseId) as { quantity: number } | undefined;
+          `).get(input.item_id, materialsWarehouseId) as { quantity_physical: number } | undefined;
 
-          const availableStock = roundQty(stockBalance ? parseFloat(String(stockBalance.quantity)) : 0);
+          const availableStock = roundQty(stockBalance ? parseFloat(String(stockBalance.quantity_physical)) : 0);
           const requiredQty = roundQty(input.quantity);
 
           if (availableStock < requiredQty) {
@@ -339,13 +339,13 @@ class ProductionModel {
           if (existingBalance) {
             db.prepare(`
               UPDATE stock_balances
-              SET quantity = quantity + ?,
+              SET quantity_physical = quantity_physical + ?,
                   last_updated = CURRENT_TIMESTAMP
               WHERE item_id = ? AND warehouse_id = ?
             `).run(-input.quantity, input.item_id, materialsWarehouseId);
           } else {
             db.prepare(`
-              INSERT INTO stock_balances (item_id, warehouse_id, quantity)
+              INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical)
               VALUES (?, ?, ?)
             `).run(input.item_id, materialsWarehouseId, -input.quantity);
           }
@@ -531,13 +531,13 @@ class ProductionModel {
           if (outputExistingBalance) {
             db.prepare(`
               UPDATE stock_balances
-              SET quantity = quantity + ?,
+              SET quantity_physical = quantity_physical + ?,
                   last_updated = CURRENT_TIMESTAMP
               WHERE item_id = ? AND warehouse_id = ?
             `).run(lineQty, line.item_id, warehouse_id);
           } else {
             db.prepare(`
-              INSERT INTO stock_balances (item_id, warehouse_id, quantity)
+              INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical)
               VALUES (?, ?, ?)
             `).run(line.item_id, warehouse_id, lineQty);
           }
@@ -864,6 +864,15 @@ class ProductionModel {
             SET quantity_remaining = quantity_remaining + ?
             WHERE id = ?
           `).run(absQty, movement.batch_id);
+
+          // D31: the bin is the source. Put the restored units back into the
+          // batch's existing bin, or the mirror refresh would drop them.
+          db.prepare(`
+            UPDATE batch_stock_by_location
+            SET quantity_physical = quantity_physical + ?,
+                quantity_available = quantity_available + ?
+            WHERE id = (SELECT id FROM batch_stock_by_location WHERE batch_id = ? ORDER BY id LIMIT 1)
+          `).run(absQty, absQty, movement.batch_id);
         }
 
         // Create ADJUSTMENT movement to add stock back
@@ -900,6 +909,14 @@ class ProductionModel {
       for (const outputBatch of outputBatches) {
         if (outputBatch.quantity_remaining > 0) {
           // Create ADJUSTMENT movement to remove output stock
+          // D31: the bin is the source, so remove the output units there first.
+          // Otherwise the mirror refresh sees the stale bin and restores them.
+          db.prepare(`
+            UPDATE batch_stock_by_location
+            SET quantity_physical = 0, quantity_reserved = 0, quantity_available = 0
+            WHERE batch_id = ?
+          `).run(outputBatch.id);
+
           StockMovementModel.recordMovement(
             {
               item_id: outputBatch.item_id,

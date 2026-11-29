@@ -43,7 +43,7 @@ function asOfStock(itemId: number, date: string): number {
 }
 
 function currentStock(itemId: number): number {
-  const r = db.prepare(`SELECT COALESCE(quantity,0) q FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`)
+  const r = db.prepare(`SELECT COALESCE(quantity_physical,0) q FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`)
     .get(itemId, warehouseId) as { q: number } | undefined;
   return r ? Number(r.q) : 0;
 }

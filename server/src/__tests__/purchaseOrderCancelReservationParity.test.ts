@@ -50,7 +50,7 @@ function binRow(): BinRow {
 
 function balanceQty(): number {
   const row = db.prepare(
-    'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?',
+    'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?',
   ).get(itemId, warehouseId) as { quantity: number } | undefined;
   return Number(row?.quantity ?? -1);
 }

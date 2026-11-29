@@ -70,15 +70,26 @@ function setup(): CountFixture {
   `).run(`PCC-ITEM-${seq}`, `PCC Item ${seq}`);
   const itemId = item.lastInsertRowid as number;
 
-  // Seed a batch so shortages consume real FIFO layers.
-  db.prepare(`
+  // Seed a batch so shortages consume real FIFO layers. D31: the batch needs
+  // a DEFAULT bin, because the consume path reads bins only.
+  const batchId = db.prepare(`
     INSERT INTO stock_batches (
       batch_no, item_id, warehouse_id, source_type, source_id,
       quantity_original, quantity_remaining, unit_cost, received_date
     ) VALUES (?, ?, ?, 'OPENING', 0, 20, 20, 10, '2026-09-01')
-  `).run(`PCC-BATCH-${seq}`, itemId, warehouseId);
+  `).run(`PCC-BATCH-${seq}`, itemId, warehouseId).lastInsertRowid as number;
   db.prepare(`
-    INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, 20)
+    INSERT OR IGNORE INTO locations (warehouse_id, location_code, location_name)
+    VALUES (?, 'DEFAULT', 'Default')
+  `).run(warehouseId);
+  db.prepare(`
+    INSERT INTO batch_stock_by_location
+      (batch_id, location_id, quantity_physical, quantity_reserved, quantity_available)
+    SELECT ?, id, 20, 0, 20 FROM locations
+    WHERE warehouse_id = ? AND location_code = 'DEFAULT'
+  `).run(batchId, warehouseId);
+  db.prepare(`
+    INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, 20)
   `).run(itemId, warehouseId);
 
   const countId = PhysicalCountModel.create({ warehouse_id: warehouseId }, 1, db);
@@ -92,7 +103,7 @@ function completeWith(count: CountFixture, counted: number): void {
 
 const balanceOf = (itemId: number, warehouseId: number): number =>
   (db.prepare(
-    `SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`
+    `SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`
   ).get(itemId, warehouseId) as { quantity: number }).quantity;
 
 /** Total debit posted against a stock_adjustment reference (voided excluded). */

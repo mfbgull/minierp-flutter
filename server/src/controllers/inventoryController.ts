@@ -323,7 +323,7 @@ function deleteItem(req: AuthRequest, res: Response): void {
 
     // Check stock_balances (authoritative stock count) instead of item.current_stock
     const totalStock = db.prepare(`
-      SELECT COALESCE(SUM(quantity), 0) as total FROM stock_balances WHERE item_id = ?
+      SELECT COALESCE(SUM(quantity_physical), 0) as total FROM stock_balances WHERE item_id = ?
     `).get(itemId) as { total: number } | undefined;
 
     if (totalStock && totalStock.total > 0) {
@@ -586,7 +586,7 @@ function deleteWarehouse(req: AuthRequest, res: Response): void {
       (db.prepare(sql).get(warehouseId) as { c: number }).c;
 
     const stock = count(
-      `SELECT COUNT(*) AS c FROM stock_balances WHERE warehouse_id = ? AND quantity > 0`
+      `SELECT COUNT(*) AS c FROM stock_balances WHERE warehouse_id = ? AND quantity_physical > 0`
     );
     if (stock > 0) refs.push(`${stock} item(s) still in stock`);
 
@@ -596,7 +596,7 @@ function deleteWarehouse(req: AuthRequest, res: Response): void {
     if (movements > 0) refs.push(`${movements} stock movement(s)`);
 
     const batches = count(
-      `SELECT COUNT(*) AS c FROM stock_batches WHERE warehouse_id = ? AND quantity_remaining > 0`
+      `SELECT COUNT(DISTINCT bsl.batch_id) AS c FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE l.warehouse_id = ? AND bsl.quantity_physical > 0`
     );
     if (batches > 0) refs.push(`${batches} stock batch(es) with remaining units`);
 
@@ -1412,17 +1412,11 @@ function loadBatchReconcileTargets(batch_id: number, location_id: number, newQty
     return { ok: false, status: 404, message: 'Location not found' };
   }
 
-  const batch = db.prepare(`SELECT item_id, warehouse_id FROM stock_batches WHERE id = ?`).get(batch_id) as { item_id: number; warehouse_id: number } | undefined;
+  const batch = db.prepare(`SELECT item_id FROM stock_batches WHERE id = ?`).get(batch_id) as { item_id: number } | undefined;
   if (!batch) {
     return { ok: false, status: 404, message: 'Batch not found' };
   }
 
-  // S-4 review: the location must belong to the batch's own warehouse.
-  // Otherwise the correction would write a movement and a stock_balances
-  // row in the wrong warehouse.
-  if (locRow.warehouse_id !== batch.warehouse_id) {
-    return { ok: false, status: 400, message: 'Location does not belong to the batch warehouse' };
-  }
 
   // Re-implement with proper old value capture
   const oldRow = db.prepare(`
@@ -1614,15 +1608,17 @@ function applyBatchReconcileTransaction(input: BatchReconcileInput): number | nu
  *  CHECK(quantity >= 0) rejected as a 500 on a legitimate correction. */
 function reseatBatchMirrors(itemId: number, warehouseId: number): void {
   const batchTotal = db.prepare(`
-    SELECT COALESCE(SUM(quantity_remaining), 0) AS total
-    FROM stock_batches
-    WHERE item_id = ? AND warehouse_id = ?
+    SELECT COALESCE(SUM(bsl.quantity_physical), 0) AS total
+    FROM batch_stock_by_location bsl
+    JOIN locations l ON l.id = bsl.location_id
+    JOIN stock_batches sb ON sb.id = bsl.batch_id
+    WHERE sb.item_id = ? AND l.warehouse_id = ?
   `).get(itemId, warehouseId) as { total: number };
   db.prepare(`
-    INSERT INTO stock_balances (item_id, warehouse_id, quantity, last_updated)
+    INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical, last_updated)
     VALUES (?, ?, ?, CURRENT_TIMESTAMP)
     ON CONFLICT(item_id, warehouse_id) DO UPDATE SET
-      quantity = excluded.quantity, last_updated = CURRENT_TIMESTAMP
+      quantity_physical = excluded.quantity_physical, last_updated = CURRENT_TIMESTAMP
   `).run(itemId, warehouseId, batchTotal.total);
   StockMovementModel.syncStockBalancesExtension(itemId, warehouseId, db);
   StockMovementModel.refreshItemStockMirror(itemId, db);

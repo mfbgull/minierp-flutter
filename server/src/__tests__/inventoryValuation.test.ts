@@ -56,8 +56,8 @@ function seedBatch(opts: {
     opts.qty, opts.qty, opts.cost, opts.expiry ?? null
   );
   db.prepare(`
-    INSERT INTO stock_balances (item_id,warehouse_id,quantity) VALUES (?, ?, ?)
-    ON CONFLICT(item_id, warehouse_id) DO UPDATE SET quantity = quantity + excluded.quantity
+    INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical) VALUES (?, ?, ?)
+    ON CONFLICT(item_id, warehouse_id) DO UPDATE SET quantity_physical = quantity_physical + excluded.quantity_physical
   `).run(itemId, opts.warehouseId, opts.qty);
   return { batchId: r.lastInsertRowid as number, itemId };
 }

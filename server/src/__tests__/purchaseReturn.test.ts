@@ -96,7 +96,7 @@ function seedPurchase(db: Database.Database, overrides: PurchaseSeedOverrides = 
   );
   const purchaseId = result.lastInsertRowid as number;
 
-  db.prepare(`
+  const batchId = db.prepare(`
     INSERT INTO stock_batches (
       batch_no, item_id, warehouse_id, source_type, source_id,
       quantity_original, quantity_remaining, unit_cost, received_date
@@ -110,10 +110,22 @@ function seedPurchase(db: Database.Database, overrides: PurchaseSeedOverrides = 
     qty,
     overrides.unit_cost ?? 10,
     overrides.purchase_date ?? '2026-07-01',
-  );
+  ).lastInsertRowid as number;
+
+  // D31: the batch must have a DEFAULT bin, or no consume path can see it.
+  db.prepare(`
+    INSERT OR IGNORE INTO locations (warehouse_id, location_code, location_name)
+    SELECT id, 'DEFAULT', warehouse_name FROM warehouses WHERE id = ?
+  `).run(warehouseId);
+  db.prepare(`
+    INSERT OR IGNORE INTO batch_stock_by_location
+      (batch_id, location_id, quantity_physical, quantity_reserved, quantity_available)
+    SELECT ?, id, ?, 0, ? FROM locations
+    WHERE warehouse_id = ? AND location_code = 'DEFAULT'
+  `).run(batchId, qty, qty, warehouseId);
 
   db.prepare(`
-    INSERT INTO stock_balances (item_id, warehouse_id, quantity)
+    INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical)
     VALUES (?, ?, ?)
   `).run(itemId, warehouseId, qty);
   db.prepare(`UPDATE items SET current_stock = ? WHERE id = ?`)
@@ -237,7 +249,7 @@ describe('PurchaseReturnModel', () => {
       expect(header.credit_note_id).not.toBeNull();
 
       // Stock reduced: 10 - 4 = 6
-      const balance = db.prepare('SELECT quantity FROM stock_balances WHERE item_id = 1 AND warehouse_id = 1').get() as { quantity: number };
+      const balance = db.prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = 1 AND warehouse_id = 1').get() as { quantity: number };
       expect(balance.quantity).toBe(6);
 
       // Source returned_quantity tracked
@@ -450,7 +462,7 @@ describe('PurchaseReturnModel', () => {
       expect(voided.voided_reason).toBe('Wrong stock');
 
       // Stock restored: back to 10
-      const balance = db.prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = 1').get(itemId) as { quantity: number };
+      const balance = db.prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = 1').get(itemId) as { quantity: number };
       expect(balance.quantity).toBe(10);
 
       // Source returned_quantity reset

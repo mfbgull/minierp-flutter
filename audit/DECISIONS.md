@@ -2420,7 +2420,9 @@ holds dummy or test data, and `database/erp.db` is disposable. The earlier
    mirror (`syncStockBalancesExtension`) already writes the new columns.
 3. Remove the flag-off fallback that reads the dropped columns, and seed the
    flag as `1`.
-4. Add forward migration `128_drop_legacy_stock_columns.sql`.
+4. Add forward migration `135_drop_legacy_stock_columns.sql` for
+   `stock_balances.quantity`. Migration 136 removes
+   `stock_batches.warehouse_id` in the same way, after its readers move.
 5. Rebuild the dev database and run the full server suite in both flag modes.
 
 **Constraints.** Migration 127 keeps its name and checksum. No migration is

@@ -57,7 +57,9 @@ function createFixture(): Database.Database {
     CREATE TABLE stock_balances (
       item_id INTEGER NOT NULL,
       warehouse_id INTEGER NOT NULL,
-      quantity REAL NOT NULL DEFAULT 0
+      quantity_physical REAL NOT NULL DEFAULT 0,
+      quantity_reserved REAL NOT NULL DEFAULT 0,
+      quantity_available REAL NOT NULL DEFAULT 0
     );
     CREATE TABLE stock_batches (
       id INTEGER PRIMARY KEY,
@@ -165,7 +167,7 @@ function seedCorruptedFixture(db: Database.Database): void {
 
   // H10: on-hand stock has no covering batch, and its inbound adjustment
   // movement is itself unbatched.
-  db.prepare('INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, ?)').run(5, 1, 5);
+  db.prepare('INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)').run(5, 1, 5);
   db.prepare(`
     INSERT INTO stock_movements
       (id, movement_no, item_id, warehouse_id, movement_type, quantity, unit_cost, batch_id, reference_doctype, reference_docno)

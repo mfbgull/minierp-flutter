@@ -698,8 +698,12 @@ A–J hold and the per-bin drift check is empty. Row counts, before → after:
 batches 2 → 2, batchesWithoutLocation 2 → 0, batchLocations 0 → 2, zeroBalances
 2 → 0, batchQty 35 → 35, locationQty 0 → 35.
 
-**What is still open.** The flag default stays **OFF**. The 8.6 exit criteria
-(remove the old columns) are not met — see the list below — so the columns stay.
+**D31 update (2026-11-29).** Gull decided that no install holds real stock,
+so the legacy columns go now (D31 in `audit/DECISIONS.md`). Migration 135 drops
+`stock_balances.quantity`; the mirror columns and the bin table are the only
+source. Migration 136 drops `stock_batches.warehouse_id` next. The bullets
+below that name `quantity`, `consumeLegacyBatches` or `mergeUncoveredBatches`
+describe the state before 135 and no longer apply.
 
 **What shipped.**
 
@@ -707,13 +711,13 @@ batches 2 → 2, batchesWithoutLocation 2 → 0, batchLocations 0 → 2, zeroBal
 |---|---|
 | Backfill + stale-row repair migration | `server/src/migrations/127_backfill_batch_stock_by_location.sql` |
 | Write location rows regardless of the flag | `StockMovement.syncBatchStockByLocationForNewBatch` (ungated) |
-| Keep location rows in step on the flag-OFF consume path | `StockMovement.consumeLegacyBatches` (`MAX(0, physical - ?)`, ungated) |
+| Keep location rows in step on the flag-OFF consume path | removed by D31: both flag states read bins |
 | Keep them in step on the ACCT-006 backdated fallback | `StockMovement` (~line 1378) |
 | Keep them in step on a voided return | `invoiceReturnService.reverseBatchRestore` — **found by the void rehearsal** |
 | DEFAULT location on warehouse create | `Warehouse.create` + migration 127 seed |
-| Read-path fallback when the mirror lags | `StockMovement.resolveAvailableQuantity` |
-| Sellable query keeps batches with no location row | `StockMovement.consumeFromOldestBatches` (merges uncovered batches) |
-| Sellable query (flag on) reads covered AND uncovered batches | `StockMovement.sellableAvailabilityByWarehouseSql` (UNION ALL) |
+| Read-path fallback when the mirror lags | removed by D31: bins are the only read source |
+| Sellable query keeps batches with no location row | removed by D31: migration 127 covers every batch |
+| Sellable query (flag on) reads covered AND uncovered batches | removed by D31: bins only, no UNION ALL |
 | Transfer void keeps both stock sources in step | `StockMovement.voidTransfer` — **found by the per-path A-J matrix** |
 | Drift invariant (over-report) | `batchLocationDriftImbalances` (per batch, per item+warehouse, per bin) |
 | Regression: void a return under both flag states | `src/__tests__/batchLocationVoidInvariants.test.ts` |

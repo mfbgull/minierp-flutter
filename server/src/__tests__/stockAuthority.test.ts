@@ -51,7 +51,7 @@ describe('inventory authority (audit task 35)', () => {
     return db.prepare(`
       SELECT i.id AS id,
              i.current_stock AS current_stock,
-             COALESCE((SELECT SUM(sb.quantity) FROM stock_balances sb WHERE sb.item_id = i.id), 0) AS authoritative
+             COALESCE((SELECT SUM(sb.quantity_physical) FROM stock_balances sb WHERE sb.item_id = i.id), 0) AS authoritative
       FROM items i
     `).all() as MirrorRow[];
   }
@@ -99,7 +99,7 @@ describe('inventory authority (audit task 35)', () => {
 
     const row = db.prepare(`
       SELECT i.current_stock AS current_stock,
-             COALESCE((SELECT SUM(sb.quantity) FROM stock_balances sb WHERE sb.item_id = i.id), 0) AS authoritative
+             COALESCE((SELECT SUM(sb.quantity_physical) FROM stock_balances sb WHERE sb.item_id = i.id), 0) AS authoritative
       FROM items i WHERE i.id = ?
     `).get(itemId) as { current_stock: number; authoritative: number };
 

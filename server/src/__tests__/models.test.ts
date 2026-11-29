@@ -394,6 +394,23 @@ describe('StockMovementModel', () => {
     let testItemId: number;
     let testWhId: number;
 
+    // D31: sellable stock lives in batch_stock_by_location. Fixture batches
+    // seeded directly need their DEFAULT bin, or no sale can see them.
+    function mirrorSeededBatches(): void {
+      db.prepare(`
+        INSERT OR IGNORE INTO locations (warehouse_id, location_code, location_name)
+        SELECT id, 'DEFAULT', warehouse_name FROM warehouses
+      `).run();
+      db.prepare(`
+        INSERT INTO batch_stock_by_location (batch_id, location_id, quantity_physical, quantity_reserved, quantity_available)
+        SELECT sb.id, l.id, sb.quantity_remaining, 0, sb.quantity_remaining
+        FROM stock_batches sb
+        JOIN locations l ON l.warehouse_id = sb.warehouse_id AND l.location_code = 'DEFAULT'
+        WHERE sb.quantity_remaining > 0
+          AND NOT EXISTS (SELECT 1 FROM batch_stock_by_location b WHERE b.batch_id = sb.id)
+      `).run();
+    }
+
     beforeAll(() => {
       // Create a test item
       testItemId = ItemModel.create({
@@ -412,7 +429,7 @@ describe('StockMovementModel', () => {
       db.prepare(`DELETE FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`).run(testItemId, testWhId);
       db.prepare(`DELETE FROM batch_stock_by_location WHERE batch_id IN (SELECT id FROM stock_batches WHERE item_id = ? AND warehouse_id = ?)`).run(testItemId, testWhId);
       db.prepare(`DELETE FROM stock_batches WHERE item_id = ? AND warehouse_id = ?`).run(testItemId, testWhId);
-      db.prepare(`INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, 0)`).run(testItemId, testWhId);
+      db.prepare(`INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, 0)`).run(testItemId, testWhId);
     });
 
     afterAll(() => {
@@ -440,6 +457,7 @@ describe('StockMovementModel', () => {
       // Manually create batch #2 with newer date (higher unit cost)
       db.prepare(`INSERT INTO stock_batches (item_id, warehouse_id, batch_no, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date)
         VALUES (?, ?, 'BATCH-TEST-2', 'PURCHASE', 0, 50, 50, 20, '2025-06-01')`).run(testItemId, testWhId);
+      mirrorSeededBatches();
 
       // Consume 60 units: should take 50 from batch1, 10 from batch2
       const consumption = StockMovementModel.consumeFromOldestBatches(
@@ -468,7 +486,7 @@ describe('StockMovementModel', () => {
       db.prepare(`DELETE FROM stock_movements WHERE item_id = ?`).run(testItemId);
       db.prepare(`DELETE FROM batch_stock_by_location WHERE batch_id IN (SELECT id FROM stock_batches WHERE item_id = ?)`).run(testItemId);
       db.prepare(`DELETE FROM stock_batches WHERE item_id = ?`).run(testItemId);
-      db.prepare(`UPDATE stock_balances SET quantity = 10 WHERE item_id = ?`).run(testItemId);
+      db.prepare(`UPDATE stock_balances SET quantity_physical = 10 WHERE item_id = ?`).run(testItemId);
 
       // Create just 1 batch with 10 units
       db.prepare(`INSERT INTO stock_batches (item_id, warehouse_id, batch_no, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date)
@@ -510,7 +528,8 @@ describe('StockMovementModel', () => {
         VALUES (?, ?, 'FEFO-B', 'PURCHASE', 0, 30, 30, 20, '2026-06-01', date('now', '+10 days'))`).run(testItemId, testWhId);
 
       // Set stock_balances to 60
-      db.prepare('UPDATE stock_balances SET quantity = 60 WHERE item_id = ? AND warehouse_id = ?').run(testItemId, testWhId);
+      db.prepare('UPDATE stock_balances SET quantity_physical = 60 WHERE item_id = ? AND warehouse_id = ?').run(testItemId, testWhId);
+      mirrorSeededBatches();
 
       // Consume 40: should take 30 from Batch B (nearest expiry) first, then 10 from A
       const consumption = StockMovementModel.consumeFromOldestBatches(testItemId, testWhId, 40, db);
@@ -539,7 +558,8 @@ describe('StockMovementModel', () => {
       db.prepare(`INSERT INTO stock_batches (item_id, warehouse_id, batch_no, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date, expiry_date, halted)
         VALUES (?, ?, 'HALT-B', 'PURCHASE', 0, 30, 30, 20, '2026-01-01', date('now', '+30 days'), 0)`).run(testItemId, testWhId);
 
-      db.prepare('UPDATE stock_balances SET quantity = 60 WHERE item_id = ? AND warehouse_id = ?').run(testItemId, testWhId);
+      db.prepare('UPDATE stock_balances SET quantity_physical = 60 WHERE item_id = ? AND warehouse_id = ?').run(testItemId, testWhId);
+      mirrorSeededBatches();
 
       // Consume 20: should only come from Batch B (halted A is skipped)
       const consumption = StockMovementModel.consumeFromOldestBatches(testItemId, testWhId, 20, db);
@@ -569,7 +589,8 @@ describe('StockMovementModel', () => {
       db.prepare(`INSERT INTO stock_batches (item_id, warehouse_id, batch_no, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date, expiry_date)
         VALUES (?, ?, 'EXP-B', 'PURCHASE', 0, 30, 30, 20, '2026-06-01', date('now', '+30 days'))`).run(testItemId, testWhId);
 
-      db.prepare('UPDATE stock_balances SET quantity = 60 WHERE item_id = ? AND warehouse_id = ?').run(testItemId, testWhId);
+      db.prepare('UPDATE stock_balances SET quantity_physical = 60 WHERE item_id = ? AND warehouse_id = ?').run(testItemId, testWhId);
+      mirrorSeededBatches();
 
       // Consume 20: should only come from Batch B (expired A is excluded)
       const consumption = StockMovementModel.consumeFromOldestBatches(testItemId, testWhId, 20, db);
@@ -598,7 +619,8 @@ describe('StockMovementModel', () => {
       db.prepare(`INSERT INTO stock_batches (item_id, warehouse_id, batch_no, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date, expiry_date)
         VALUES (?, ?, 'BLOCKED-B', 'PURCHASE', 0, 30, 30, 20, '2026-06-01', date('now', '-10 days'))`).run(testItemId, testWhId);
 
-      db.prepare('UPDATE stock_balances SET quantity = 60 WHERE item_id = ? AND warehouse_id = ?').run(testItemId, testWhId);
+      db.prepare('UPDATE stock_balances SET quantity_physical = 60 WHERE item_id = ? AND warehouse_id = ?').run(testItemId, testWhId);
+      mirrorSeededBatches();
 
       // Should throw — stock exists but all batches are blocked
       expect(() => {
@@ -622,7 +644,8 @@ describe('StockMovementModel', () => {
       db.prepare(`INSERT INTO stock_batches (item_id, warehouse_id, batch_no, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date, expiry_date)
         VALUES (?, ?, 'NULL-B', 'PURCHASE', 0, 30, 30, 20, '2026-06-01', date('now', '+90 days'))`).run(testItemId, testWhId);
 
-      db.prepare('UPDATE stock_balances SET quantity = 60 WHERE item_id = ? AND warehouse_id = ?').run(testItemId, testWhId);
+      db.prepare('UPDATE stock_balances SET quantity_physical = 60 WHERE item_id = ? AND warehouse_id = ?').run(testItemId, testWhId);
+      mirrorSeededBatches();
 
       // Consume 40: should take 30 from B (has expiry) first, then 10 from A (NULL expiry)
       const consumption = StockMovementModel.consumeFromOldestBatches(testItemId, testWhId, 40, db);
@@ -636,21 +659,19 @@ describe('StockMovementModel', () => {
       db.prepare('UPDATE items SET has_expiry = 0 WHERE id = ?').run(testItemId);
     });
 
-    it('legacy: uses standard_cost when no batch rows exist', () => {
+    it('legacy: refuses a balance with no batch rows (D31)', () => {
       db.prepare('DELETE FROM stock_movements WHERE item_id = ?').run(testItemId);
       db.prepare(`DELETE FROM batch_stock_by_location WHERE batch_id IN (SELECT id FROM stock_batches WHERE item_id = ?)`).run(testItemId);
       db.prepare('DELETE FROM stock_batches WHERE item_id = ?').run(testItemId);
       db.prepare('UPDATE items SET has_expiry = 0 WHERE id = ?').run(testItemId);
 
-      // Set stock_balances to 50 but no batch rows (legacy stock)
-      db.prepare('UPDATE stock_balances SET quantity = 50 WHERE item_id = ? AND warehouse_id = ?').run(testItemId, testWhId);
+      // D31: a balance with no batch rows is not stock. Migration 127 moves
+      // real opening stock into bins, so the consume path must refuse this.
+      db.prepare('UPDATE stock_balances SET quantity_physical = 50 WHERE item_id = ? AND warehouse_id = ?').run(testItemId, testWhId);
 
-      const consumption = StockMovementModel.consumeFromOldestBatches(testItemId, testWhId, 20, db);
-
-      expect(consumption).toHaveLength(1);
-      expect(consumption[0].batchId).toBeNull(); // No batch
-      expect(consumption[0].consumed).toBe(20);
-      expect(consumption[0].unitCost).toBe(10); // Falls back to standard_cost
+      expect(() => {
+        StockMovementModel.consumeFromOldestBatches(testItemId, testWhId, 20, db);
+      }).toThrow('sellable stock');
     });
   });
 
@@ -995,7 +1016,7 @@ describe('StockMovementModel', () => {
       db.prepare(`DELETE FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`).run(testItemId2, testWhId2);
       db.prepare(`DELETE FROM batch_stock_by_location WHERE batch_id IN (SELECT id FROM stock_batches WHERE item_id = ? AND warehouse_id = ?)`).run(testItemId2, testWhId2);
       db.prepare(`DELETE FROM stock_batches WHERE item_id = ? AND warehouse_id = ?`).run(testItemId2, testWhId2);
-      db.prepare(`INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, 0)`).run(testItemId2, testWhId2);
+      db.prepare(`INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, 0)`).run(testItemId2, testWhId2);
     });
 
     afterAll(() => {
@@ -1028,13 +1049,17 @@ describe('StockMovementModel', () => {
 
     it('consumes from batches for outgoing movements', () => {
       // Manually create two batches
-      db.prepare(`INSERT INTO stock_batches (item_id, warehouse_id, batch_no, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date)
+      const b1 = db.prepare(`INSERT INTO stock_batches (item_id, warehouse_id, batch_no, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date)
         VALUES (?, ?, 'BATCH-MOVE-1', 'PURCHASE', 0, 30, 30, 18, '2025-01-01')`).run(testItemId2, testWhId2);
-      db.prepare(`INSERT INTO stock_batches (item_id, warehouse_id, batch_no, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date)
+      const b2 = db.prepare(`INSERT INTO stock_batches (item_id, warehouse_id, batch_no, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date)
         VALUES (?, ?, 'BATCH-MOVE-2', 'PURCHASE', 0, 20, 20, 25, '2025-06-01')`).run(testItemId2, testWhId2);
 
+      // D31: a master batch with no bin row is not sellable stock.
+      StockMovementModel.syncBatchStockByLocationForNewBatch(Number(b1.lastInsertRowid), testWhId2, 30, db);
+      StockMovementModel.syncBatchStockByLocationForNewBatch(Number(b2.lastInsertRowid), testWhId2, 20, db);
+
       // Update stock_balance to reflect batches
-      db.prepare(`UPDATE stock_balances SET quantity = 100 WHERE item_id = ? AND warehouse_id = ?`).run(testItemId2, testWhId2);
+      db.prepare(`UPDATE stock_balances SET quantity_physical = 100 WHERE item_id = ? AND warehouse_id = ?`).run(testItemId2, testWhId2);
 
       // Record outgoing TRANSFER of 40 units
       const results = StockMovementModel.recordBatchMovement({

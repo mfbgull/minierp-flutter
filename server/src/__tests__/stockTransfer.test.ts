@@ -48,10 +48,16 @@ describe('POST /api/inventory/stock-transfers (INV-02)', () => {
         quantity_original, quantity_remaining, unit_cost, received_date)
       VALUES ('B-TRF-SRC', 1, 1, 'PURCHASE', 9001, 10, 10, 5, '2026-01-01')
     `).run();
+    // D31: the bin is the source of truth, so seed the DEFAULT bins too.
+    db.prepare(`INSERT OR IGNORE INTO locations (warehouse_id, location_code, location_name) VALUES (1,'DEFAULT','Warehouse'), (2,'DEFAULT','Warehouse')`).run();
+    const srcLoc = db.prepare(`SELECT id FROM locations WHERE warehouse_id=1 AND location_code='DEFAULT'`).get() as { id: number };
+    const srcBatchRow = db.prepare(`SELECT id FROM stock_batches WHERE batch_no='B-TRF-SRC'`).get() as { id: number };
+    db.prepare(`INSERT OR REPLACE INTO batch_stock_by_location (batch_id, location_id, quantity_physical, quantity_reserved, quantity_available) VALUES (?,?,10,0,10)`).run(srcBatchRow.id, srcLoc.id);
+
     if (!db.prepare('SELECT 1 FROM stock_balances WHERE item_id=1 AND warehouse_id=1').get()) {
-      db.prepare('INSERT INTO stock_balances (item_id,warehouse_id,quantity) VALUES (1,1,10)').run();
+      db.prepare('INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical) VALUES (1,1,10)').run();
     } else {
-      db.prepare('UPDATE stock_balances SET quantity = 10 WHERE item_id=1 AND warehouse_id=1').run();
+      db.prepare('UPDATE stock_balances SET quantity_physical = 10 WHERE item_id=1 AND warehouse_id=1').run();
     }
 
     const res = await request(app)
@@ -63,14 +69,14 @@ describe('POST /api/inventory/stock-transfers (INV-02)', () => {
     expect(res.status).toBe(201);
 
     // Source: balance 6, batch consumed
-    const srcBal = db.prepare('SELECT quantity FROM stock_balances WHERE item_id=1 AND warehouse_id=1').get() as { quantity: number };
-    expect(srcBal.quantity).toBe(6);
+    const srcBal = db.prepare('SELECT quantity_physical FROM stock_balances WHERE item_id=1 AND warehouse_id=1').get() as { quantity_physical: number };
+    expect(srcBal.quantity_physical).toBe(6);
     const srcBatch = db.prepare(`SELECT quantity_remaining FROM stock_batches WHERE batch_no='B-TRF-SRC'`).get() as { quantity_remaining: number };
     expect(srcBatch.quantity_remaining).toBe(6);
 
     // Destination: balance 4, mirrored TRANSFER layer at same cost
-    const dstBal = db.prepare('SELECT quantity FROM stock_balances WHERE item_id=1 AND warehouse_id=2').get() as { quantity: number };
-    expect(dstBal.quantity).toBe(4);
+    const dstBal = db.prepare('SELECT quantity_physical FROM stock_balances WHERE item_id=1 AND warehouse_id=2').get() as { quantity_physical: number };
+    expect(dstBal.quantity_physical).toBe(4);
     const mirror = db.prepare(`SELECT source_type, unit_cost, quantity_remaining FROM stock_batches WHERE warehouse_id=2 AND item_id=1 ORDER BY id DESC LIMIT 1`).get() as { source_type: string; unit_cost: number; quantity_remaining: number };
     expect(mirror.source_type).toBe('TRANSFER');
     expect(mirror.unit_cost).toBe(5);
@@ -87,7 +93,7 @@ describe('POST /api/inventory/stock-transfers (INV-02)', () => {
 
     // Coverage invariant: batches == balances on both warehouses
     for (const wh of [1, 2]) {
-      const bal = (db.prepare('SELECT quantity FROM stock_balances WHERE item_id=1 AND warehouse_id=?').get(wh) as { quantity: number }).quantity;
+      const bal = (db.prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id=1 AND warehouse_id=?').get(wh) as { quantity: number }).quantity;
       const cov = (db.prepare('SELECT COALESCE(SUM(quantity_remaining),0) s FROM stock_batches WHERE item_id=1 AND warehouse_id=?').get(wh) as { s: number }).s;
       expect(cov).toBeCloseTo(bal, 3);
     }

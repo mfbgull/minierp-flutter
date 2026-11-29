@@ -128,8 +128,8 @@ async function main(): Promise<void> {
   } as never, 1, db);
 
   const stockOf = (id: number): number =>
-    (db.prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
-      .get(id, warehouseId) as { quantity: number }).quantity;
+    (db.prepare('SELECT quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+      .get(id, warehouseId) as { quantity_physical: number }).quantity_physical;
 
 /**
  * Mirrors the createInvoice controller's transaction: model insert,
@@ -535,15 +535,15 @@ function createPostedInvoice(invoiceNo: string, qty: number, unitPrice: number):
   const srcAfterTransfer = stockOf(itemId);
   assertClose(srcAfterTransfer, transferStockBefore - transferQty, 'source lost 5 on transfer');
   const destAfterTransfer = (db.prepare(
-    'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
-  ).get(itemId, destWarehouseId) as { quantity: number }).quantity;
+    'SELECT quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+  ).get(itemId, destWarehouseId) as { quantity_physical: number }).quantity_physical;
   assertClose(destAfterTransfer, transferQty, 'destination gained 5 on transfer');
 
   StockMovementModel.voidTransfer({ outMovementNo: outLegNo }, 1, db);
   assertClose(stockOf(itemId), transferStockBefore, 'source restored after void');
   const destAfterVoid = (db.prepare(
-    'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
-  ).get(itemId, destWarehouseId) as { quantity: number }).quantity;
+    'SELECT quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+  ).get(itemId, destWarehouseId) as { quantity_physical: number }).quantity_physical;
   assertClose(destAfterVoid, 0, 'destination drained after void');
   // Batches-vs-balances holds after the void (source layer restored,
   // mirrored TRANSFER layer drained to 0 but retained).
@@ -554,7 +554,7 @@ function createPostedInvoice(invoiceNo: string, qty: number, unitPrice: number):
       LEFT JOIN stock_batches s ON s.item_id = b.item_id AND s.warehouse_id = b.warehouse_id
       WHERE (b.item_id = ? AND b.warehouse_id = ?) OR (b.item_id = ? AND b.warehouse_id = ?)
       GROUP BY b.item_id, b.warehouse_id
-      HAVING ABS(b.quantity - COALESCE(SUM(s.quantity_remaining), 0)) > 0.005
+      HAVING ABS(b.quantity_physical - COALESCE(SUM(s.quantity_remaining), 0)) > 0.005
     )
   `).get(itemId, warehouseId, itemId, destWarehouseId) as { c: number }).c;
   assert(transferDrift === 0, 'batches match balances after transfer void');
@@ -617,7 +617,7 @@ function createPostedInvoice(invoiceNo: string, qty: number, unitPrice: number):
       LEFT JOIN stock_batches s ON s.item_id = b.item_id AND s.warehouse_id = b.warehouse_id
       WHERE b.item_id = ? AND b.warehouse_id = ?
       GROUP BY b.item_id, b.warehouse_id
-      HAVING ABS(b.quantity - COALESCE(SUM(s.quantity_remaining), 0)) > 0.005
+      HAVING ABS(b.quantity_physical - COALESCE(SUM(s.quantity_remaining), 0)) > 0.005
     )
   `).get(itemId, warehouseId) as { c: number }).c;
   assert(batchDrift === 0, 'batches match balances after correction (no costing drift)');

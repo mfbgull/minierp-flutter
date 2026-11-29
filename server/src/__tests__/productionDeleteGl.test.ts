@@ -106,10 +106,10 @@ describe('Production deletion GL void (C2)', () => {
     expect(Number(jeBefore.amount)).toBeCloseTo(50, 2); // 8×5 + 10 overhead
 
     const rawStockBefore = (db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(rawItemId, warehouseId) as { quantity: number }).quantity;
     const fgStockBefore = (db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(outputItemId, warehouseId) as { quantity: number }).quantity;
 
     const res = await request(app)
@@ -129,10 +129,10 @@ describe('Production deletion GL void (C2)', () => {
 
     // Raw material restored (+8), finished good reversed (−4)
     const rawStockAfter = (db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(rawItemId, warehouseId) as { quantity: number }).quantity;
     const fgStockAfter = (db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(outputItemId, warehouseId) as { quantity: number }).quantity;
     expect(rawStockAfter - rawStockBefore).toBeCloseTo(8, 2);
     expect(fgStockAfter - fgStockBefore).toBeCloseTo(-4, 2);

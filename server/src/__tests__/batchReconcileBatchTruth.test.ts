@@ -86,7 +86,7 @@ function seed(
   ).run(batch.lastInsertRowid, location.lastInsertRowid, bin, bin);
   if (options.balance !== null && options.balance !== undefined) {
     db.prepare(
-      `INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, ?)`
+      `INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)`
     ).run(item.lastInsertRowid, warehouse.lastInsertRowid, options.balance);
   }
   return {
@@ -117,7 +117,7 @@ function state(seedRow: Seed) {
     .prepare('SELECT quantity_remaining FROM stock_batches WHERE id = ?')
     .get(seedRow.batchId) as { quantity_remaining: number };
   const balance = db
-    .prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+    .prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
     .get(seedRow.itemId, seedRow.warehouseId) as { quantity: number } | undefined;
   return {
     binTotal: bin.total,

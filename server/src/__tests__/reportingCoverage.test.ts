@@ -58,7 +58,7 @@ describe('StockMovement.getStockBalances', () => {
   beforeEach(() => {
     db.prepare('DELETE FROM stock_balances').run();
     const insert = db.prepare(
-      `INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, ?)`
+      `INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)`
     );
     insert.run(itemA, wh1, 30);
     insert.run(itemA, wh2, 5);

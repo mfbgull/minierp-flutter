@@ -16,7 +16,7 @@ describe('explicit stock repair commands on fresh SQLite fixtures', () => {
     output = jest.spyOn(console, 'log').mockImplementation(() => undefined);
     db.exec(`
       CREATE TABLE items(id INTEGER PRIMARY KEY,standard_cost REAL);
-      CREATE TABLE stock_balances(item_id INTEGER,warehouse_id INTEGER,quantity REAL);
+      CREATE TABLE stock_balances(item_id INTEGER,warehouse_id INTEGER,quantity_physical REAL);
       CREATE TABLE goods_receipt_items(id INTEGER PRIMARY KEY);
       CREATE TABLE purchases(id INTEGER PRIMARY KEY);
       CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT,updated_at TEXT);

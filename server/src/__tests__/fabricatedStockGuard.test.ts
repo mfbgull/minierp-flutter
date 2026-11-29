@@ -51,8 +51,8 @@ describe('allocator must not fabricate stock', () => {
     ).run(itemId);
 
     const balanceBefore = (db
-      .prepare(`SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`)
-      .get(itemId, warehouseId) as { quantity: number }).quantity;
+      .prepare(`SELECT quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`)
+      .get(itemId, warehouseId) as { quantity_physical: number }).quantity_physical;
 
     const res = await request(app)
       .post('/api/invoices')
@@ -69,8 +69,8 @@ describe('allocator must not fabricate stock', () => {
     // The whole point: the balance must not be debited for stock that does
     // not exist, and must certainly not go negative.
     const balanceAfter = (db
-      .prepare(`SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`)
-      .get(itemId, warehouseId) as { quantity: number }).quantity;
+      .prepare(`SELECT quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`)
+      .get(itemId, warehouseId) as { quantity_physical: number }).quantity_physical;
     expect(Number(balanceAfter)).toBe(Number(balanceBefore));
     expect(Number(balanceAfter)).toBeGreaterThanOrEqual(0);
 
@@ -80,15 +80,17 @@ describe('allocator must not fabricate stock', () => {
     expect(Number(invoices.c)).toBe(0);
   });
 
-  it('still supports genuine legacy stock that has no batch rows', async () => {
+  it('refuses a balance that has no batch rows (D31: bins are the only stock)', async () => {
     seq += 1;
     const itemId = await createItem(`FAB-LEGACY-${Date.now()}`, authCookie);
 
-    // A balance with no batches at all is the real legacy case: opening
-    // stock that predates batch costing. It must remain sellable.
+    // D31 removed the legacy sellable balance. A row with units but no batch
+    // and no bin is not stock any more; migration 127 moves real opening
+    // stock into bins, and this fixture proves the sale path no longer
+    // invents a batch for it.
     db.prepare(
-      `INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, 10)
-       ON CONFLICT(item_id, warehouse_id) DO UPDATE SET quantity = 10`,
+      `INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, 10)
+       ON CONFLICT(item_id, warehouse_id) DO UPDATE SET quantity_physical = 10`,
     ).run(itemId, warehouseId);
 
     const res = await request(app)
@@ -101,10 +103,10 @@ describe('allocator must not fabricate stock', () => {
         items: [{ item_id: itemId, quantity: 2, unit_price: 20, amount: 40 }],
       });
 
-    expect(res.status).toBe(201);
+    expect(res.status).toBe(400);
     const balanceAfter = (db
-      .prepare(`SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`)
-      .get(itemId, warehouseId) as { quantity: number }).quantity;
-    expect(Number(balanceAfter)).toBe(8);
+      .prepare(`SELECT quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?`)
+      .get(itemId, warehouseId) as { quantity_physical: number }).quantity_physical;
+    expect(Number(balanceAfter)).toBe(10);
   });
 });

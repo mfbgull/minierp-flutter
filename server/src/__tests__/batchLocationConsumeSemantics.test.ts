@@ -186,10 +186,10 @@ for (const featureOn of [false, true]) {
 // ---------------------------------------------------------------------------
 // R2 — bin under-coverage: warn about the available quantity.
 // ---------------------------------------------------------------------------
-describe('BUG-013 R2: bin under-coverage warns about available quantity (flag OFF)', () => {
+describe('BUG-013 R2: bin under-coverage is a bin shortfall (D31)', () => {
   beforeAll(() => setFeatureEnabled(db, FLAG, false));
 
-  it('R2-a: an under-covered sale warns with the available quantity', async () => {
+  it('R2-a: an under-covered sale is refused, not served from the master', async () => {
     const itemId = await createItem('R2 undercover item', cookie);
     await purchaseStock(itemId, warehouseA, 10, 40, cookie, AS_OF);
     const batchId = batchIdOf(itemId, warehouseA);
@@ -207,13 +207,11 @@ describe('BUG-013 R2: bin under-coverage warns about available quantity (flag OF
         warehouse_id: warehouseA,
       });
 
-    // Gull: warn, do not refuse. The sale completes.
-    expect(res.status).toBe(201);
-    const warnings = JSON.stringify(res.body?.warnings ?? []);
-    expect(warnings).toMatch(/available/i);
-    // The bin drains fully and the master falls by the full sale.
-    expect(binRow(batchId, defaultLocation(warehouseA)).physical).toBe(0);
-    expect(masterQty(itemId, warehouseA)).toBe(4);
+    // D31: bins are the only truth. Four units in the bin cannot serve six,
+    // and the master total is not a second stock pool.
+    expect(res.status).toBe(400);
+    expect(binRow(batchId, defaultLocation(warehouseA)).physical).toBe(4);
+    expect(masterQty(itemId, warehouseA)).toBe(10);
   });
 
   it('R2-b: a TRUE shortage is refused, not warned around', async () => {
@@ -330,7 +328,7 @@ describe('BUG-013 R4: legacy consume respects reservations (flag OFF)', () => {
     expect(binRow(batchId, defaultLocation(warehouseA)).physical).toBe(5);
   });
 
-  it('R4-d: a batch with NO bin rows keeps the legacy shape (no reservation evidence)', async () => {
+  it('R4-d: a batch with NO bin rows is not sellable (D31)', async () => {
     const itemId = await createItem('R4 norecords item', cookie);
     await purchaseStock(itemId, warehouseA, 5, 40, cookie, AS_OF);
     const batchId = batchIdOf(itemId, warehouseA);
@@ -338,12 +336,13 @@ describe('BUG-013 R4: legacy consume respects reservations (flag OFF)', () => {
 
     const status = await sell(itemId, 1, 'r4d');
 
-    // No bin rows means no reservation evidence: the legacy path sells.
-    expect(status).toBe(201);
-    expect(masterQty(itemId, warehouseA)).toBe(4);
+    // D31: no bin rows means no stock. The master batch total is not a
+    // second pool, so the sale is refused and the balance stays put.
+    expect(status).toBe(400);
+    expect(masterQty(itemId, warehouseA)).toBe(5);
   });
 
-  it('R4-e: reservations are honoured THROUGH the fallback (bins under-cover)', async () => {
+  it('R4-e: a fully reserved bin cannot serve a sale (bins under-cover)', async () => {
     const itemId = await createItem('R4 fallback item', cookie);
     await purchaseStock(itemId, warehouseA, 10, 40, cookie, AS_OF);
     const batchId = batchIdOf(itemId, warehouseA);
@@ -353,18 +352,14 @@ describe('BUG-013 R4: legacy consume respects reservations (flag OFF)', () => {
     // unmirrored stock must NOT be handed out as if it were free.
     upsertBin(batchId, loc, 2, 2, 'ACTIVE');
 
-    const { status, warnings } = await sellFull(itemId, 1, 'r4e');
+    const { status } = await sellFull(itemId, 1, 'r4e');
 
-    // Precise expected outcome. The master covers the unit, so the sale
-    // SUCCEEDS; the reserved bin never drains. The unit comes from unmirrored
-    // master stock only.
-    expect(status).toBe(201);
+    // D31: the bin is the whole pool. Nothing is available, the master total
+    // does not lend a unit, and the refusal moves nothing.
+    expect(status).toBe(400);
     expect(binRow(batchId, loc).physical).toBe(2);
     expect(binRow(batchId, loc).reserved).toBe(2);
-    expect(masterQty(itemId, warehouseA)).toBe(9);
-    // Mirror shortfall is present (the bin under-covers), so the response must
-    // warn about the available quantity — sell-with-warning, not silent.
-    expect(JSON.stringify(warnings)).toMatch(/available/i);
+    expect(masterQty(itemId, warehouseA)).toBe(10);
   });
 
   it('R4-f: a BLOCKED bin with a reservation is not double-subtracted', async () => {
@@ -480,19 +475,25 @@ describe('BUG-013 wire: warnings survive the real sale responses', () => {
     expect(JSON.stringify(warnings)).toMatch(/damag/i);
   });
 
-  it('W-2: an under-covered POS sale carries the available-quantity warning', async () => {
+  it('W-2: an under-covered POS sale is refused on the wire (D31)', async () => {
     const itemId = await createItem('POS wire B', cookie);
     await purchaseStock(itemId, warehouseA, 10, 40, cookie, AS_OF);
     const batchId = batchIdOf(itemId, warehouseA);
     // Bin physical 2 mirrors only part of the 10-unit master; sell 6 so the
-    // take EXCEEDS the bin (6 > 2) and the under-coverage warning fires.
+    // take EXCEEDS the bin (6 > 2). Under D31 the POS handler refuses it.
     upsertBin(batchId, defaultLocation(warehouseA), 2, 0, 'ACTIVE');
 
-    const res = await posSale(itemId, 'w2', 6);
+    const res = await request(app)
+      .post('/api/pos/sale')
+      .set('Cookie', cookie)
+      .send({
+        warehouse_id: warehouseA,
+        sale_date: AS_OF,
+        items: [{ item_id: itemId, quantity: 6, unit_price: 50, tax_rate: 0 }],
+        cash_received: 1000,
+      });
 
-    const warnings = res.body?.warnings ?? res.body?.data?.warnings ?? [];
-    expect(Array.isArray(warnings)).toBe(true);
-    expect(warnings.length).toBeGreaterThan(0);
-    expect(JSON.stringify(warnings)).toMatch(/available/i);
+    expect(res.status).toBe(400);
+    expect(binRow(batchId, defaultLocation(warehouseA)).physical).toBe(2);
   });
 });

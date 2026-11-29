@@ -1,17 +1,13 @@
 /**
- * BUG-013 guard: the "uncovered batch" merge must be scoped to the warehouse
- * being sold from, and must be exact.
+ * D31 guard: a batch with no bin rows is not stock, and the bin ledger is the
+ * only sellable source in BOTH flag states.
  *
- * WHY THIS EXISTS. The flag-on sellable query reads `batch_stock_by_location`
- * with an INNER JOIN, so a batch with no location row is invisible. The fix
- * merges such batches back in at their master quantity. A merge that ignored
- * the warehouse would let a sale in warehouse A consume stock that physically
- * sits in warehouse B — a phantom cross-warehouse transfer. This spec splits one
- * item across two warehouses, covers only one of them with a location row, and
- * asserts each warehouse still reports exactly its own stock.
- *
- * It also pins the "log every time it fires" behaviour: the merge is a signal
- * that the location table is behind, so silence would hide the drift.
+ * WHY THIS EXISTS. The old BUG-013 guard merged an uncovered batch back in at
+ * its master quantity. That made a phantom pool: the master row was decremented
+ * while no bin moved, and the next mirror refresh restored the balance from the
+ * untouched bins. D31 removes that fallback. This spec splits one item across
+ * two warehouses, covers only one of them with a bin row, and asserts each
+ * warehouse reports only its own bins.
  */
 import { beforeAll, describe, expect, it, jest } from '@jest/globals';
 import db from '../config/database';
@@ -68,8 +64,8 @@ function addBatch(itemId: number, warehouseId: number, qty: number, withLocation
     ).run(batchNo, itemId, warehouseId, qty, qty).lastInsertRowid,
   );
   db.prepare(
-    `INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, ?)
-     ON CONFLICT(item_id, warehouse_id) DO UPDATE SET quantity = quantity + excluded.quantity`,
+    `INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)
+     ON CONFLICT(item_id, warehouse_id) DO UPDATE SET quantity_physical = quantity_physical + excluded.quantity_physical`,
   ).run(itemId, warehouseId, qty);
   if (withLocation) {
     const loc = db.prepare(`SELECT id FROM locations WHERE warehouse_id = ? ORDER BY id LIMIT 1`)
@@ -87,7 +83,7 @@ function sellable(itemId: number, warehouseId: number): number {
   return rows.length === 0 ? 0 : Number(rows[0].sellable_qty);
 }
 
-describe('BUG-013: the uncovered-batch merge is warehouse-scoped and exact', () => {
+describe('D31: bins are the only source; uncovered batches are not stock', () => {
   let itemId: number;
   let whCovered: number;
   let whUncovered: number;
@@ -107,31 +103,25 @@ describe('BUG-013: the uncovered-batch merge is warehouse-scoped and exact', () 
     expect(sellable(itemId, whCovered)).toBeCloseTo(5, 3);
   });
 
-  it('reports the uncovered warehouse stock exactly', () => {
-    expect(sellable(itemId, whUncovered)).toBeCloseTo(7, 3);
+  it('reports the uncovered warehouse as empty', () => {
+    expect(sellable(itemId, whUncovered)).toBe(0);
   });
 
   it('never lets one warehouse see the other warehouse stock', () => {
     expect(sellable(itemId, whCovered)).toBeCloseTo(5, 3);
-    expect(sellable(itemId, whUncovered)).toBeCloseTo(7, 3);
+    expect(sellable(itemId, whUncovered)).toBe(0);
   });
 
-  it('consumes exactly from the selling warehouse and leaves the other untouched', () => {
+  it('refuses to consume from a warehouse whose batch has no bin', () => {
     warnings.length = 0;
-    const consumed = StockMovementModel.consumeFromOldestBatches(itemId, whUncovered, 3, db, AS_OF);
-    expect(consumed.reduce((s: number, c: { consumed: number }) => s + c.consumed, 0)).toBeCloseTo(3, 3);
-    // consumeFromOldestBatches moves the batch layer only; the sale path moves
-    // stock_balances alongside it. Mirror that here so the derived read is the
-    // real post-sale shape.
-    db.prepare('UPDATE stock_balances SET quantity = quantity - 3 WHERE item_id = ? AND warehouse_id = ?')
-      .run(itemId, whUncovered);
-    expect(sellable(itemId, whUncovered)).toBeCloseTo(4, 3);
+    expect(() => StockMovementModel.consumeFromOldestBatches(itemId, whUncovered, 3, db, AS_OF))
+      .toThrow('sellable stock');
+    // The covered warehouse is untouched, and the refused take moved nothing.
     expect(sellable(itemId, whCovered)).toBeCloseTo(5, 3);
+    expect(sellable(itemId, whUncovered)).toBe(0);
   });
 
-  it('logs a warning when it merges uncovered batches', () => {
-    warnings.length = 0;
-    StockMovementModel.consumeFromOldestBatches(itemId, whUncovered, 1, db, AS_OF);
-    expect(warnings.join('\n')).toContain('BUG-013 guard');
+  it('does not warn about a merge that no longer exists', () => {
+    expect(warnings.join('\n')).not.toContain('BUG-013 guard');
   });
 });

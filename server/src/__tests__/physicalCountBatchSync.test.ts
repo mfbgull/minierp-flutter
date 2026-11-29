@@ -23,8 +23,18 @@ describe('PhysicalCount.completeCount batch sync (INV-01/23/24)', () => {
       VALUES ('B1',1,1,'PURCHASE',1,20,20,5,'2026-01-01')`).run();
     db.prepare(`INSERT INTO stock_batches (batch_no,item_id,warehouse_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date)
       VALUES ('B2',1,1,'PURCHASE',2,10,10,8,'2026-02-01')`).run();
-    db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity) VALUES (1,1,30)`).run();
+    db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical) VALUES (1,1,30)`).run();
     db.prepare(`UPDATE items SET current_stock=30 WHERE id=1`).run();
+    // D31: both layers need a DEFAULT bin so the shortage consumes real FIFO.
+    db.prepare(`INSERT OR IGNORE INTO locations (warehouse_id, location_code, location_name) VALUES (1,'DEFAULT','Default')`).run();
+    db.prepare(`
+      INSERT INTO batch_stock_by_location
+        (batch_id, location_id, quantity_physical, quantity_reserved, quantity_available)
+      SELECT sb.id, l.id, sb.quantity_remaining, 0, sb.quantity_remaining
+      FROM stock_batches sb
+      JOIN locations l ON l.warehouse_id = sb.warehouse_id AND l.location_code = 'DEFAULT'
+      WHERE sb.item_id = 1
+    `).run();
 
     const countId = PhysicalCountModel.create({ warehouse_id: 1 } as Parameters<typeof PhysicalCountModel.create>[0], 1, db);
 
@@ -33,7 +43,7 @@ describe('PhysicalCount.completeCount batch sync (INV-01/23/24)', () => {
 
     PhysicalCountModel.completeCount(countId, 1, db);
 
-    const bal = db.prepare(`SELECT quantity FROM stock_balances WHERE item_id=1 AND warehouse_id=1`).get() as { quantity: number };
+    const bal = db.prepare(`SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id=1 AND warehouse_id=1`).get() as { quantity: number };
     expect(bal.quantity).toBe(25);
 
     const b1 = db.prepare(`SELECT quantity_remaining FROM stock_batches WHERE batch_no='B1'`).get() as { quantity_remaining: number };
@@ -61,7 +71,7 @@ describe('PhysicalCount.completeCount batch sync (INV-01/23/24)', () => {
     expect(adjBatch.quantity_original).toBe(6);
     expect(adjBatch.unit_cost).toBe(10); // snapshot unit_cost = standard_cost
     const covered2 = db.prepare(`SELECT SUM(quantity_remaining) s FROM stock_batches WHERE item_id=1 AND warehouse_id=1`).get() as { s: number };
-    const bal2 = db.prepare(`SELECT quantity FROM stock_balances WHERE item_id=1 AND warehouse_id=1`).get() as { quantity: number };
+    const bal2 = db.prepare(`SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id=1 AND warehouse_id=1`).get() as { quantity: number };
     expect(covered2.s).toBe(bal2.quantity); // 28
 
     // Sequential numbering across both counts

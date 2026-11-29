@@ -53,7 +53,7 @@ describe('duplicate-purchase repair CLI on current-schema copies', () => {
       .toEqual({ n: 2 });
     const result = run();
     expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: '' });
-    expect(fixture.prepare('SELECT warehouse_id,quantity FROM stock_balances WHERE item_id=? ORDER BY warehouse_id').all(itemId))
+    expect(fixture.prepare('SELECT warehouse_id,quantity_physical AS quantity FROM stock_balances WHERE item_id=? ORDER BY warehouse_id').all(itemId))
       .toEqual([{ warehouse_id: 1, quantity: 10 }, { warehouse_id: warehouseId, quantity: 0 }]);
     expect(fixture.prepare('SELECT voided_at,voided_by FROM purchases WHERE id=?').get(purchaseId))
       .toEqual({ voided_at: expect.any(String), voided_by: 1 });

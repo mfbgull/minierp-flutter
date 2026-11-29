@@ -31,7 +31,7 @@ function seedExpiredBatch(qty: number, unitCost: number): { batchId: number; bat
       quantity_original, quantity_remaining, unit_cost, received_date, expiry_date)
     VALUES (?, ?, ?, 'PURCHASE', 1, ?, ?, ?, '2026-01-01', '2026-01-01')
   `).run(batchNo, itemId, wh, qty, qty, unitCost).lastInsertRowid as number;
-  db.prepare('INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (?, ?, ?)').run(itemId, wh, qty);
+  db.prepare('INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)').run(itemId, wh, qty);
   return { batchId, batchNo };
 }
 

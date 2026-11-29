@@ -623,7 +623,7 @@ describe('Purchase Returns Endpoints (full flow)', () => {
     expect(line.amount).toBe(40);
 
     // Stock reduced 10 → 6 and the negative movement is back-linked.
-    const balance = db.prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?').get(itemId, warehouseId) as { quantity: number };
+    const balance = db.prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?').get(itemId, warehouseId) as { quantity: number };
     expect(balance.quantity).toBe(6);
     const movement = db.prepare(`
       SELECT * FROM stock_movements WHERE purchase_return_id = ? AND quantity < 0
@@ -688,7 +688,7 @@ describe('Purchase Returns Endpoints (full flow)', () => {
     expect(header.status).toBe('VOIDED');
 
     // Stock back to 10; source returned_quantity reset.
-    const balance = db.prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?').get(itemId, warehouseId) as { quantity: number };
+    const balance = db.prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?').get(itemId, warehouseId) as { quantity: number };
     expect(balance.quantity).toBe(10);
     const purchase = db.prepare('SELECT returned_quantity FROM purchases WHERE id = ?').get(purchaseId) as { returned_quantity: number };
     expect(purchase.returned_quantity).toBe(0);
@@ -895,11 +895,11 @@ describe('Invoice Returns Endpoints (restock warehouse)', () => {
     // Stock: sale took 3 from the sale warehouse; the return adds 2 to
     // the restock warehouse (which started at 0).
     const saleBalance = db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(itemId, saleWarehouseId) as { quantity: number };
     expect(saleBalance.quantity).toBe(7);
     const restockBalance = db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(itemId, restockWarehouseId) as { quantity: number };
     expect(restockBalance.quantity).toBe(2);
   });

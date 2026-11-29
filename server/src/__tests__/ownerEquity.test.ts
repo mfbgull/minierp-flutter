@@ -375,7 +375,7 @@ describe('owner withdrawals — goods', () => {
 
   it('blocks insufficient stock atomically', () => {
     const balBefore = Number((db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(itemA, warehouseId) as { quantity: number }).quantity);
 
     expect(() =>
@@ -389,7 +389,7 @@ describe('owner withdrawals — goods', () => {
     ).toThrow(/Insufficient stock|sellable stock/i);
 
     const balAfter = Number((db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(itemA, warehouseId) as { quantity: number }).quantity);
     expect(balAfter).toBe(balBefore);
   });

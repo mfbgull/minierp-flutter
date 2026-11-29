@@ -42,7 +42,7 @@ describe('Invoice Return spec — scenarios 15–21 (voids, deferral, periods, G
     );
 
     const stockBefore = (db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(itemId, warehouseId) as { quantity: number }).quantity;
 
     const ret = await processReturn(
@@ -68,7 +68,7 @@ describe('Invoice Return spec — scenarios 15–21 (voids, deferral, periods, G
 
     // Stock restored to pre-return level (restock reversed)
     const stockAfterVoid = (db.prepare(
-      'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+      'SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
     ).get(itemId, warehouseId) as { quantity: number }).quantity;
     expect(stockAfterVoid).toBeCloseTo(stockBefore, 2);
 

@@ -52,7 +52,7 @@ function flagUnbatchableStock(): void {
       i.item_code,
       i.item_name,
       w.warehouse_name,
-      sb.quantity as on_hand,
+      sb.quantity_physical as on_hand,
       COALESCE((
         SELECT SUM(quantity_remaining)
         FROM stock_batches
@@ -61,7 +61,7 @@ function flagUnbatchableStock(): void {
     FROM stock_balances sb
     JOIN items i ON i.id = sb.item_id
     JOIN warehouses w ON w.id = sb.warehouse_id
-    WHERE sb.quantity > 0
+    WHERE sb.quantity_physical > 0
     ORDER BY sb.item_id, sb.warehouse_id
   `).all() as Array<{
     item_id: number;

@@ -168,7 +168,7 @@ describe('Inventory Controller', () => {
     expect(batch.unit_cost).toBe(7.5);
 
     const balance = db.prepare(`
-      SELECT COALESCE(SUM(quantity), 0) AS quantity
+      SELECT COALESCE(SUM(quantity_physical), 0) AS quantity
       FROM stock_balances
       WHERE item_id = ?
     `).get(res.body.id) as { quantity: number };

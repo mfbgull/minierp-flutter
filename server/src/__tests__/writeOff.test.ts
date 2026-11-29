@@ -57,8 +57,8 @@ function seedExpiredBatch(opts: {
   // (INV-21 CHECK forbids negative balances, so the WRITE_OFF's negative
   // leg needs this positive row to draw down).
   db.prepare(`
-    INSERT INTO stock_balances (item_id,warehouse_id,quantity) VALUES (?,?,?)
-    ON CONFLICT(item_id, warehouse_id) DO UPDATE SET quantity = quantity + excluded.quantity
+    INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical) VALUES (?,?,?)
+    ON CONFLICT(item_id, warehouse_id) DO UPDATE SET quantity_physical = quantity_physical + excluded.quantity_physical
   `).run(item.lastInsertRowid as number, wh, opts.qty);
   return r.lastInsertRowid as number;
 }

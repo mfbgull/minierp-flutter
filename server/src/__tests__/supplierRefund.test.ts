@@ -8,6 +8,7 @@ import SupplierRefundModel, { creditNoteRefundable } from '../models/SupplierRef
 import PurchaseReturnModel from '../models/PurchaseReturn';
 import AccountingService from '../services/accountingService';
 import SupplierLedgerModel from '../models/SupplierLedger';
+import StockMovementModel from '../models/StockMovement';
 import { createFixtureDb, cleanupFixtureDbs } from './helpers/productionSchema';
 
 afterAll(() => cleanupFixtureDbs());
@@ -55,15 +56,17 @@ function seedReturn(db: Database.Database, opts: { cash?: number; disposition?: 
   `).run(`PURCH-SR-${seedCounter}`, qty, unitCost, total);
   const purchaseId = itemResult.lastInsertRowid as number;
 
-  db.prepare(`
+  const batch = db.prepare(`
     INSERT INTO stock_batches (
       batch_no, item_id, warehouse_id, source_type, source_id,
       quantity_original, quantity_remaining, unit_cost, received_date
     ) VALUES (?, 1, 1, 'PURCHASE', ?, ?, ?, ?, '2026-07-01')
   `).run(`BATCH-SR-${seedCounter}`, purchaseId, qty, qty, unitCost);
+  // D31: a purchase return draws from bins, so the seeded batch needs one.
+  StockMovementModel.syncBatchStockByLocationForNewBatch(Number(batch.lastInsertRowid), 1, qty, db);
 
   db.prepare(`
-    INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (1, 1, ?)
+    INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (1, 1, ?)
   `).run(qty);
   db.prepare('UPDATE items SET current_stock = ? WHERE id = 1').run(qty);
 

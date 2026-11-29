@@ -125,7 +125,7 @@ describe('H11: PO cancel only unreceived remainder', () => {
   }
 
   function getStockQty(): number {
-    return (db.prepare('SELECT COALESCE(quantity, 0) AS qty FROM stock_balances WHERE item_id = ? AND warehouse_id = ?').get(itemId, warehouseId) as { qty: number } | undefined)?.qty ?? 0;
+    return (db.prepare('SELECT COALESCE(quantity_physical, 0) AS qty FROM stock_balances WHERE item_id = ? AND warehouse_id = ?').get(itemId, warehouseId) as { qty: number } | undefined)?.qty ?? 0;
   }
 
   function getJournalLines(refType: string, refId: number) {

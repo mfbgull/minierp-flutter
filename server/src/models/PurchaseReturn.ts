@@ -667,10 +667,10 @@ class PurchaseReturnModel {
       const postPurchaseReturnLine = (line: PurchaseReturnLine): void => {
         // Stock must exist in the restock warehouse before we remove it.
         const balance = db.prepare(`
-          SELECT quantity FROM stock_balances
+          SELECT quantity_physical FROM stock_balances
           WHERE item_id = ? AND warehouse_id = ?
-        `).get(line.item_id, data.warehouse_id) as { quantity: number } | undefined;
-        const available = roundQty(balance ? Number(balance.quantity) : 0);
+        `).get(line.item_id, data.warehouse_id) as { quantity_physical: number } | undefined;
+        const available = roundQty(balance ? Number(balance.quantity_physical) : 0);
         const requiredQty = roundQty(line.quantity);
         if (available < requiredQty) {
           throw new Error(
@@ -713,6 +713,11 @@ class PurchaseReturnModel {
         const batchDraws = drawFromSourceBatches(
           db, line, data.source_type, data.warehouse_id, batchLocationsEnabled
         );
+
+        // D31: the movement above refreshed the mirror while the bins still
+        // held the returned units. Re-run the refresh now that the bins are
+        // drawn down, or the balance stays high by the returned quantity.
+        StockMovementModel.syncStockBalancesExtension(line.item_id, data.warehouse_id, db);
 
         insertLine.run(
           returnId,
@@ -921,6 +926,10 @@ class PurchaseReturnModel {
           };
           restoreLegacyReturnStock();
         }
+
+        // D31: the reversal movement refreshed the mirror before the bins came
+        // back. Refresh it again now that the bins hold the restored units.
+        StockMovementModel.syncStockBalancesExtension(line.item_id, header.warehouse_id, db);
       };
       for (const line of lines) {
         reversePurchaseReturnLine(line);

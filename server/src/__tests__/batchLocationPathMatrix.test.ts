@@ -55,9 +55,9 @@ async function buy(itemId: number, wh: number, qty: number, cost: number): Promi
 
 /** Warehouse balance, the number a stock report shows. */
 function balance(itemId: number, wh: number): number {
-  const row = db.prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
-    .get(itemId, wh) as { quantity: number } | undefined;
-  return row ? Number(row.quantity) : 0;
+  const row = db.prepare('SELECT quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+    .get(itemId, wh) as { quantity_physical: number } | undefined;
+  return row ? Number(row.quantity_physical) : 0;
 }
 
 /** Master batch total, the flag-OFF source of truth. */

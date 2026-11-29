@@ -139,12 +139,12 @@ class PhysicalCountModel {
 
       // Snapshot current stock for all items in the warehouse
       const stockItems = db.prepare(`
-        SELECT sb.item_id, sb.quantity, i.standard_cost
+        SELECT sb.item_id, sb.quantity_physical, i.standard_cost
         FROM stock_balances sb
         JOIN items i ON sb.item_id = i.id
-        WHERE sb.warehouse_id = ? AND sb.quantity > 0 AND i.is_active = 1
+        WHERE sb.warehouse_id = ? AND sb.quantity_physical > 0 AND i.is_active = 1
         ORDER BY i.item_code
-      `).all(data.warehouse_id) as { item_id: number; quantity: number; standard_cost: number }[];
+      `).all(data.warehouse_id) as { item_id: number; quantity_physical: number; standard_cost: number }[];
 
       const insertItem = db.prepare(`
         INSERT INTO physical_count_items (count_id, item_id, system_quantity, unit_cost, snapshot_unit_cost)
@@ -152,7 +152,7 @@ class PhysicalCountModel {
       `);
 
       for (const item of stockItems) {
-        insertItem.run(countId, item.item_id, item.quantity, item.standard_cost || 0, item.standard_cost || 0);
+        insertItem.run(countId, item.item_id, item.quantity_physical, item.standard_cost || 0, item.standard_cost || 0);
       }
 
       return countId;
@@ -377,19 +377,19 @@ class PhysicalCountModel {
 
         // Update stock_balances
         const existingBalance = db.prepare(
-          'SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
-        ).get(item.item_id, count.warehouse_id) as { quantity: number } | undefined;
+          'SELECT quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?'
+        ).get(item.item_id, count.warehouse_id) as { quantity_physical: number } | undefined;
 
         if (existingBalance) {
           db.prepare(`
             UPDATE stock_balances
-            SET quantity = quantity + ?,
+            SET quantity_physical = quantity_physical + ?,
                 last_updated = CURRENT_TIMESTAMP
             WHERE item_id = ? AND warehouse_id = ?
           `).run(item.variance, item.item_id, count.warehouse_id);
         } else {
           db.prepare(`
-            INSERT INTO stock_balances (item_id, warehouse_id, quantity)
+            INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical)
             VALUES (?, ?, ?)
           `).run(item.item_id, count.warehouse_id, item.variance);
         }
@@ -584,7 +584,7 @@ class PhysicalCountModel {
         // step 2 re-applies the corrected variance on top.
         db.prepare(`
           UPDATE stock_balances
-          SET quantity = quantity - ?, last_updated = CURRENT_TIMESTAMP
+          SET quantity_physical = quantity_physical - ?, last_updated = CURRENT_TIMESTAMP
           WHERE item_id = ? AND warehouse_id = ?
         `).run(originalVariance, item.item_id, count.warehouse_id);
       };
@@ -661,7 +661,7 @@ class PhysicalCountModel {
 
         db.prepare(`
           UPDATE stock_balances
-          SET quantity = quantity + ?, last_updated = CURRENT_TIMESTAMP
+          SET quantity_physical = quantity_physical + ?, last_updated = CURRENT_TIMESTAMP
           WHERE item_id = ? AND warehouse_id = ?
         `).run(correctedVariance, item.item_id, count.warehouse_id);
 

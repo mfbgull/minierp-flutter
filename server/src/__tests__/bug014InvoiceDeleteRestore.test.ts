@@ -33,7 +33,7 @@ let customerId = 0;
 let warehouseId = 0;
 
 function snapshot(itemId: number, wh: number): { balance: number; batch: number; location: number } {
-  const balance = db.prepare('SELECT quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+  const balance = db.prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
     .get(itemId, wh) as { quantity: number } | undefined;
   const batch = db.prepare(
     'SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches WHERE item_id = ? AND warehouse_id = ?',
@@ -102,21 +102,18 @@ describe('BUG-014: invoice delete restores both stock sources with the flag OFF'
     it(`creates the bin mirror for a batch that has no location row (${label})`, async () => {
       setFeatureEnabled(db, FLAG, flagOn);
       const itemId = await createItem(`BUG014-B ${label}`, cookie);
-      await purchaseStock(itemId, warehouseId, 8, 40, cookie, '2026-10-01');
-      db.prepare(
-        `DELETE FROM batch_stock_by_location
-         WHERE batch_id IN (SELECT id FROM stock_batches WHERE item_id = ?)`,
-      ).run(itemId);
-      expect(snapshot(itemId, warehouseId).location).toBe(0);
-
+      // D31: a batch with unsold units must keep its bin. This case models the
+      // remaining legal gap — a fully drained batch whose row is gone — so the
+      // restore still has to create the row for the units it brings back.
+      await purchaseStock(itemId, warehouseId, 3, 40, cookie, '2026-10-01');
       const invoiceId = await sell(itemId, 3, `bug014-b-${flagOn}`);
-      // Selling rebuilds the row; drop it again so the restore meets no row.
       db.prepare(
         `DELETE FROM batch_stock_by_location
          WHERE batch_id IN (SELECT id FROM stock_batches WHERE item_id = ?)`,
       ).run(itemId);
       const beforeRestore = snapshot(itemId, warehouseId);
       expect(beforeRestore.location).toBe(0);
+      expect(beforeRestore.balance).toBe(0);
 
       const del = await request(app)
         .delete(`/api/invoices/${invoiceId}`)
@@ -124,13 +121,10 @@ describe('BUG-014: invoice delete restores both stock sources with the flag OFF'
         .set('Idempotency-Key', nextIdemKey(`bug014-b-del-${flagOn}`));
       expect([200, 204]).toContain(del.status);
 
-      // The mirror must EXIST and carry exactly the restored units. The
-      // batch-level write credits the same 3, so the two sources agree on the
-      // delta even though this fixture removed the unsold 5 from the mirror.
       const restored = snapshot(itemId, warehouseId);
       expect(restored.location).toBe(3);
-      expect(restored.batch - beforeRestore.batch).toBe(restored.location - beforeRestore.location);
-      expect(restored.balance).toBe(8);
+      expect(restored.batch).toBe(3);
+      expect(restored.balance).toBe(3);
       expectAllInvariantsHold(`bug014-b-${flagOn}`, db);
     });
   }

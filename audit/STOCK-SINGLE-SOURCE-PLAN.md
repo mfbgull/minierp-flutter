@@ -11,13 +11,15 @@ Legacy columns to remove:
 - `stock_balances.quantity`
 - `stock_batches.warehouse_id`
 
-Migration 127 stays unchanged. The drop is a new forward migration, 128.
+Migration 127 stays unchanged. The drops are two forward migrations:
+135 removes `stock_balances.quantity`, and 136 removes
+`stock_batches.warehouse_id`.
 
 ## Why the code must move first
 
 SQLite drops a column only when nothing depends on it. The code also still
-reads it. If migration 128 lands first, every read below fails at runtime.
-So the order is code, then migration.
+reads it. If the drop lands first, every read below fails at runtime. So the
+order is code, then migration.
 
 ## Phase 1 — move the readers
 
@@ -76,19 +78,26 @@ Inserts that name the `quantity` column become inserts of
   read source. Tests that force it off must still pass, because both states
   then run the same code.
 
-## Phase 4 — migration 128
+## Phase 4 — migrations 135 and 136
 
-`server/src/migrations/128_drop_legacy_stock_columns.sql`, registered in
-`config/database.ts` after 127:
+**Migration 135 is done: `135_drop_legacy_stock_columns.sql`.**
+It rebuilds `stock_balances` without `quantity`, keeps the three mirror
+columns and the INV-21 CHECK constraints, and copies `quantity` into
+`quantity_physical` when the old row held the number. SQLite needs a table
+rebuild because the CHECK names the column. FK checks stay off during the
+rebuild; the file runs `PRAGMA foreign_key_check` and commits itself.
 
-1. Rebuild `stock_balances` without `quantity`, keeping the three mirror
-   columns and the CHECK constraints. SQLite needs a table rebuild because
-   the CHECK references the column.
-2. Rebuild `stock_batches` without `warehouse_id`, after dropping
+**Migration 136 is still open: `stock_batches.warehouse_id` removal.** It is
+a separate change because about 33 write sites and readers still name the
+column. Migration 136 will:
+
+1. Rebuild `stock_batches` without `warehouse_id`, after dropping
    `idx_stock_batches_item` (it names the column) and re-creating it as
-   `(item_id)`.
-3. Keep FK checks off during the rebuild, run `PRAGMA foreign_key_check`,
-   then commit.
+   `(item_id, received_date)`.
+2. Move the remaining readers to `locations.warehouse_id` through the bin
+   rows.
+3. Retire `runBackfillBatchLocations`, which can only work while the column
+   exists.
 
 The dev database is rebuilt from migrations, not patched by hand.
 

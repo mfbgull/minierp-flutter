@@ -763,7 +763,7 @@ class PurchaseOrderModel {
         // Draw down stock balance at the receipt warehouse.
         db.prepare(`
           UPDATE stock_balances
-          SET quantity = quantity - ?, last_updated = CURRENT_TIMESTAMP
+          SET quantity_physical = quantity_physical - ?, last_updated = CURRENT_TIMESTAMP
           WHERE item_id = ? AND warehouse_id = ?
         `).run(item.received_quantity, item.item_id, receipt.warehouse_id);
 
@@ -1107,12 +1107,12 @@ class PurchaseOrderModel {
         if (existingBalance) {
           db.prepare(`
             UPDATE stock_balances
-            SET quantity = quantity + ?, last_updated = CURRENT_TIMESTAMP
+            SET quantity_physical = quantity_physical + ?, last_updated = CURRENT_TIMESTAMP
             WHERE item_id = ? AND warehouse_id = ?
           `).run(receiptItem.received_quantity, poItem.item_id, warehouse_id);
         } else {
           db.prepare(`
-            INSERT INTO stock_balances (item_id, warehouse_id, quantity)
+            INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical)
             VALUES (?, ?, ?)
           `).run(poItem.item_id, warehouse_id, receiptItem.received_quantity);
         }

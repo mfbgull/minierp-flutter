@@ -69,7 +69,9 @@ const BALANCE_SORT_COLUMN_MAP: Record<string, string> = {
   item_code: 'i.item_code',
   item_name: 'i.item_name',
   warehouse_name: 'w.warehouse_name',
-  quantity: 'sb.quantity',
+  // D31: the grid sorts on the physical mirror, which is the same number the
+  // list projects onto `quantity`.
+  quantity: 'sb.quantity_physical',
 };
 
 interface PaginatedMovements {
@@ -290,49 +292,25 @@ function consumeFallbackBins(
  * batchId null), so fall back to `quantity` when the item has no per-location
  * coverage in this warehouse.
  */
+/**
+ * Sellable units for one item in one warehouse. D31: the location bins are
+ * the only source of truth. There is no fall back to stock_balances and no
+ * fall back to the batch total, because either one would sell units that no
+ * bin holds. Legacy stock is moved into bins by migration 127.
+ */
 function resolveAvailableQuantity(
   db: Database.Database,
   itemId: number,
-  warehouseId: number,
-  requiredQty: number,
-  featureOn: boolean
+  warehouseId: number
 ): number {
-  const balanceRow = db.prepare(`
-    SELECT quantity${featureOn ? ', quantity_available' : ''} FROM stock_balances
-    WHERE item_id = ? AND warehouse_id = ?
-  `).get(itemId, warehouseId) as { quantity: number; quantity_available?: number } | undefined;
-
-  let availableQty = featureOn
-    ? (balanceRow ? roundQty(parseFloat(String(balanceRow.quantity_available ?? 0))) : 0)
-    : (balanceRow ? roundQty(parseFloat(String(balanceRow.quantity))) : 0);
-
-  if (featureOn) {
-    // BUG-013. The flag-on read trusts stock_balances.quantity_available, a
-    // mirror that only the flag-on write path maintains. On any database where
-    // the mirror lagged — a flag flip, a batch written by a path that did not
-    // refresh it, a legacy row — the mirror is LOWER than the truth and the
-    // sale is refused with "sellable stock 0".
-    //
-    // Fall back to the batch-level total whenever the location table covers
-    // less than the mirror claims. A location table that covers MORE than the
-    // mirror (a block, a reservation) is left alone: the finer-grained number
-    // must still gate the sale. This only ever raises the figure toward the
-    // batch total, which the drift invariant independently caps at the real
-    // quantity, so it cannot offer phantom stock.
-    const coverage = db.prepare(`
-      SELECT COALESCE(SUM(bsl.quantity_available), 0) as covered
-      FROM batch_stock_by_location bsl
-      JOIN locations l ON bsl.location_id = l.id
-      JOIN stock_batches sb ON sb.id = bsl.batch_id
-      WHERE l.warehouse_id = ? AND sb.item_id = ?
-    `).get(warehouseId, itemId) as { covered: number };
-    const covered = roundQty(coverage.covered);
-    if (qtyLessThan(covered, availableQty) || qtyLessThan(availableQty, requiredQty)) {
-      availableQty = balanceRow ? roundQty(parseFloat(String(balanceRow.quantity))) : 0;
-    }
-  }
-
-  return availableQty;
+  const coverage = db.prepare(`
+    SELECT COALESCE(SUM(bsl.quantity_available), 0) AS covered
+    FROM batch_stock_by_location bsl
+    JOIN locations l ON bsl.location_id = l.id
+    JOIN stock_batches sb ON sb.id = bsl.batch_id
+    WHERE l.warehouse_id = ? AND sb.item_id = ?
+  `).get(warehouseId, itemId) as { covered: number };
+  return roundQty(parseFloat(String(coverage.covered)));
 }
 
 /**
@@ -399,54 +377,6 @@ function assertAvailable(
   }
 }
 
-/**
- * BUG-013: a batch with no location coverage is not gone, it is simply not
- * yet location-tracked (a flag flip, or a row written by a path that did
- * not refresh the location table). The flag chooses which source is READ;
- * it must never make stock disappear. Add such batches at their master
- * quantity. Done in JS so the location query and its FEFO rules are
- * untouched; consumeBatchesByLocation already decrements the master row
- * and only touches location rows that exist.
- */
-function mergeUncoveredBatches(
-  db: Database.Database,
-  itemId: number,
-  warehouseId: number,
-  asOf: string,
-  useFEFO: boolean,
-  batchRows: LocationBatchRow[]
-): void {
-  const missing = db.prepare(`
-    SELECT sb.id, sb.unit_cost, sb.received_date, sb.expiry_date,
-           sb.quantity_remaining AS qty_avail
-    FROM stock_batches sb
-    WHERE sb.item_id = ? AND sb.warehouse_id = ?
-      AND sb.quantity_remaining > 0
-      AND NOT EXISTS (
-        SELECT 1 FROM batch_stock_by_location bsl
-        WHERE bsl.batch_id = sb.id AND bsl.quantity_available > 0
-      )
-      ${useFEFO ? "AND COALESCE(sb.halted, 0) = 0 AND (sb.expiry_date IS NULL OR sb.expiry_date >= @asOf)" : ''}
-  `).all(itemId, warehouseId, { asOf }) as LocationBatchRow[];
-  if (missing.length === 0) return;
-
-  logger.warn(
-    `[BatchLocations] ${missing.length} batch(es) for item ${itemId} in warehouse ${warehouseId} ` +
-    `carry stock but no location row; selling them from the batch total (BUG-013 guard). ` +
-    `This means the location table is behind — run the backfill if it persists.`
-  );
-  batchRows.push(...missing);
-  batchRows.sort((a, b) => {
-    const aDated = a.expiry_date ? 0 : 1;
-    const bDated = b.expiry_date ? 0 : 1;
-    if (aDated !== bDated) return aDated - bDated;
-    if (a.expiry_date && b.expiry_date && a.expiry_date !== b.expiry_date) {
-      return a.expiry_date < b.expiry_date ? -1 : 1;
-    }
-    if (a.received_date !== b.received_date) return a.received_date < b.received_date ? -1 : 1;
-    return a.id - b.id;
-  });
-}
 
 /**
  * Stock exists in this warehouse but every batch/location is blocked or
@@ -548,210 +478,6 @@ function consumeBatchesByLocation(
   }
 
   return consumption;
-}
-
-/**
- * Batches for the legacy (feature-flag-off) path. FEFO additionally reports
- * the total tracked quantity so the caller can tell "all batches exhausted"
- * from "no batches at all".
- */
-function selectLegacyBatches(
-  db: Database.Database,
-  itemId: number,
-  warehouseId: number,
-  asOf: string,
-  useFEFO: boolean,
-  availableQty: number,
-  opts?: { ignoreReceiptDate?: boolean }
-): { batches: LegacyBatchRow[]; totalBatchTrackedQty: number } {
-  // ACCT-006 backdated fallback: drop the received_date cutoff (expiry
-  // sellability is still judged at the sale date).
-  const receiptFilter = opts?.ignoreReceiptDate ? '' : 'AND received_date <= @asOf';
-  if (!useFEFO) {
-    const batches = db.prepare(`
-      SELECT id, quantity_remaining, unit_cost
-      FROM stock_batches
-      WHERE item_id = ? AND warehouse_id = ? AND quantity_remaining > 0
-        ${receiptFilter}
-      ORDER BY received_date ASC, id ASC
-    `).all(itemId, warehouseId, { asOf }) as LegacyBatchRow[];
-    return { batches, totalBatchTrackedQty: 0 };
-  }
-
-  const batches = db.prepare(`
-    SELECT id, quantity_remaining, unit_cost
-    FROM stock_batches
-    WHERE item_id = ? AND warehouse_id = ? AND quantity_remaining > 0
-      AND (halted = 0 OR halted IS NULL)
-      ${receiptFilter}
-      AND (expiry_date IS NULL OR expiry_date >= @asOf)
-    ORDER BY
-      CASE WHEN expiry_date IS NULL THEN 1 ELSE 0 END,
-      expiry_date ASC,
-      received_date ASC,
-      id ASC
-  `).all(itemId, warehouseId, { asOf }) as LegacyBatchRow[];
-
-  if (batches.length > 0) return { batches, totalBatchTrackedQty: 0 };
-
-  if (availableQty <= 0) return { batches, totalBatchTrackedQty: 0 };
-
-  const allBatches = db.prepare(`
-    SELECT SUM(quantity_remaining) as total
-    FROM stock_batches
-    WHERE item_id = ? AND warehouse_id = ? AND quantity_remaining > 0
-  `).get(itemId, warehouseId) as { total: number } | undefined;
-
-  return { batches, totalBatchTrackedQty: allBatches?.total ?? 0 };
-}
-
-function consumeLegacyBatches(
-  db: Database.Database,
-  itemId: number,
-  warehouseId: number,
-  batches: LegacyBatchRow[],
-  roundedQty: number,
-  warnings: string[]
-): ConsumptionEntry[] {
-  let remaining = roundedQty;
-  const consumption: ConsumptionEntry[] = [];
-
-  for (const batch of batches) {
-    if (remaining <= 0) break;
-
-    // BUG-013 R4: the bins are the reservation ledger. Free units are
-    //   master quantity - TOTAL reserved in this batch's bins
-    // (not per-bin available, whose MAX(0, ...) hides an over-reservation).
-    // A batch with no bin rows has no reservation evidence, so reserved is 0
-    // and the legacy master-quantity rule stands.
-    const binAgg = db.prepare(`
-      SELECT COUNT(*) AS c,
-             COALESCE(SUM(bsl.quantity_reserved), 0) AS reserved,
-             -- Only the UNRESERVED part of a non-sellable bin is lost stock.
-             -- A reserved unit is already subtracted below, so subtracting
-             -- the full physical again would count it twice and hide free
-             -- stock that lives elsewhere in the batch.
-             COALESCE(SUM(CASE WHEN ${sellableStatusClause('bsl.status_override')}
-                               THEN 0
-                               ELSE MAX(0, bsl.quantity_physical - bsl.quantity_reserved) END), 0) AS unsellable
-      FROM batch_stock_by_location bsl
-      JOIN locations l ON bsl.location_id = l.id
-      WHERE bsl.batch_id = ? AND l.warehouse_id = ?
-    `).get(batch.id, warehouseId) as { c: number; reserved: number; unsellable: number };
-    const binCount = Number(binAgg.c);
-    // R1+R4: free = master - every reserved unit - the unreserved units parked
-    // in a non-sellable bin (EXPIRED/BLOCKED/QUARANTINED). Disjoint terms: a
-    // reserved unit is subtracted once, never twice. A batch with no bin rows
-    // has neither reservation nor status evidence, so free is the master
-    // quantity.
-    const sellableHere = roundQty(Math.max(0,
-      roundQty(batch.quantity_remaining) -
-      roundQty(Number(binAgg.reserved)) -
-      roundQty(Number(binAgg.unsellable))
-    ));
-    if (sellableHere <= 0) continue;
-    //  - R1: a DAMAGED bin is still sellable, so read the shared sellable
-    //    status clause instead of ignoring status entirely. EXPIRED/BLOCKED/
-    //    QUARANTINED bins were silently sold before this.
-    //  - R4: cap each take to the bin's AVAILABLE (physical - reserved), not
-    //    its physical. Filtering on quantity_physical > 0 while taking
-    //    quantity_physical hands out reserved units. The reserved promise
-    //    survives the fallback.
-    const locRows = selectBatchBins(db, batch.id, warehouseId);
-
-    // R2 compares the take against the SELLABLE bins' availability only. A
-    // BLOCKED/EXPIRED bin is not stock the sale can have drawn on, so its
-    // availability must not mask a real mirror shortfall.
-    const binAvailable = roundQty(locRows.reduce((s, l) => s + roundQty(l.quantity_available), 0));
-    const consumeFromThis = roundQty(Math.min(remaining, sellableHere));
-
-    db.prepare(`
-      UPDATE stock_batches
-      SET quantity_remaining = quantity_remaining - ?
-      WHERE id = ?
-    `).run(consumeFromThis, batch.id);
-
-    const { hitDamaged, bins } = drainBinsForTake(db, locRows, consumeFromThis, true);
-
-    // R1: warn only when the take actually reached a DAMAGED bin, and once
-    // per sale (deduped by the caller-visible text), not once per batch.
-    if (hitDamaged) pushUniqueWarning(warnings, damagedWarning(db, itemId));
-
-    // R2: the bin layer under-covered this batch. Warn with the available
-    // quantity; the master batch still backs the unit, so this is mirror lag
-    // (never a true shortage — that already threw above).
-    if (binCount > 0 && qtyLessThan(binAvailable, consumeFromThis)) {
-      warnMirrorShortfall(warnings, db, itemId, binAvailable, consumeFromThis);
-    }
-
-    consumption.push({ batchId: batch.id, consumed: consumeFromThis, unitCost: batch.unit_cost, bins });
-    remaining -= consumeFromThis;
-  }
-
-  if (qtyPositive(remaining)) {
-    throwShortfall(db, itemId, roundedQty, roundQty(roundedQty - remaining));
-  }
-
-  return consumption;
-}
-
-/**
- * The legacy (feature-flag-off) consumption path: select batches, consume
- * them, and fall back to standard cost when the item has no batch rows.
- */
-function consumeLegacyStock(
-  db: Database.Database,
-  itemId: number,
-  warehouseId: number,
-  quantity: number,
-  roundedQty: number,
-  asOf: string,
-  useFEFO: boolean,
-  availableQty: number,
-  itemRow: { has_expiry: number; standard_cost: number; item_name: string } | undefined,
-  warnings: string[]
-): ConsumptionEntry[] {
-  const { batches, totalBatchTrackedQty } = selectLegacyBatches(
-    db, itemId, warehouseId, asOf, useFEFO, availableQty
-  );
-
-  if (batches.length === 0) {
-    if (useFEFO && totalBatchTrackedQty > 0) {
-      throw new SellableStockUnavailableError(
-        itemRow?.item_name || `item ${itemId}`,
-        quantity,
-        0
-      );
-    }
-
-    // Same distinction as the feature-flagged path. If this item HAS
-    // batches in this warehouse and all of them are exhausted, that is "no
-    // sellable stock", not legacy unbatched stock. Falling through would
-    // fabricate the quantity at standard cost out of a balance no batch
-    // backs, creating stock that does not exist.
-    if (!useFEFO) {
-      const tracked = db.prepare(`
-        SELECT COUNT(*) AS batches FROM stock_batches
-        WHERE item_id = ? AND warehouse_id = ?
-      `).get(itemId, warehouseId) as { batches: number };
-      if (Number(tracked.batches) > 0) {
-        throw new SellableStockUnavailableError(
-          itemRow?.item_name || `item ${itemId}`,
-          quantity,
-          0
-        );
-      }
-    }
-
-    const fallbackCost = itemRow?.standard_cost ?? 0;
-    logger.warn(
-      `[BatchCosting] No batch rows for ${itemRow?.item_name || 'item'} in warehouse. ` +
-      `Using standard_cost (${fallbackCost}) for the entire ${quantity} units (legacy stock).`
-    );
-    return [{ batchId: null, consumed: quantity, unitCost: fallbackCost }];
-  }
-
-  return consumeLegacyBatches(db, itemId, warehouseId, batches, roundedQty, warnings);
 }
 
 /**
@@ -884,13 +610,15 @@ class StockMovementModel {
       if (existingBalance) {
         db.prepare(`
           UPDATE stock_balances
-          SET quantity = quantity + ?,
+          -- MAX(0, ...) keeps the INV-21 CHECK satisfied while a reserved sale
+          -- passes through. The sync below then sets the true value from bins.
+          SET quantity_physical = MAX(0, COALESCE(quantity_physical, 0) + ?),
               last_updated = CURRENT_TIMESTAMP
           WHERE item_id = ? AND warehouse_id = ?
         `).run(qty, data.item_id, data.warehouse_id);
       } else {
         db.prepare(`
-          INSERT INTO stock_balances (item_id, warehouse_id, quantity)
+          INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical)
           VALUES (?, ?, ?)
         `).run(data.item_id, data.warehouse_id, qty);
       }
@@ -1092,7 +820,7 @@ class StockMovementModel {
 
   static getBalance(itemId: number, warehouseId: number, db: Database.Database) {
     return db.prepare(`
-      SELECT COALESCE(quantity, 0) as quantity
+      SELECT COALESCE(quantity_physical, 0) as quantity
       FROM stock_balances
       WHERE item_id = ? AND warehouse_id = ?
     `).get(itemId, warehouseId);
@@ -1312,9 +1040,16 @@ class StockMovementModel {
        WHERE 1=1${where}`;
 
     const countRow = db.prepare(countQuery).get(...params) as { total: number };
-    const rows = db.prepare(query).all(...params, limitNum, offset) as StockMovement[];
+    const rows = db.prepare(query).all(...params, limitNum, offset) as Array<StockMovement & { quantity_physical: number }>;
 
-    return { rows, total: countRow.total, pageNum, limitNum };
+    // D31: callers still read `quantity`. The physical mirror is the truth, so
+    // project it onto the legacy field here until the column is dropped.
+    return {
+      rows: rows.map((row) => ({ ...row, quantity: row.quantity_physical })),
+      total: countRow.total,
+      pageNum,
+      limitNum
+    };
   }
 
   /**
@@ -1365,7 +1100,7 @@ class StockMovementModel {
     db.prepare(`
       UPDATE items
       SET current_stock = (
-        SELECT COALESCE(SUM(quantity), 0)
+        SELECT COALESCE(SUM(quantity_physical), 0)
         FROM stock_balances
         WHERE item_id = ?
       )
@@ -1427,9 +1162,21 @@ class StockMovementModel {
     // every existing batch (BUG-013): rows only appeared for batches bought
     // while the flag was already on. Writing one extra row keeps the two
     // sources in step at all times, so a flip is safe.
-    const locRow = db.prepare(`
+    // D31: a batch cannot exist without a bin. Warehouses created outside the
+    // model (fixtures, imports) may have no DEFAULT location yet, so create it
+    // here the same way the app's own warehouse path does.
+    let locRow = db.prepare(`
       SELECT id FROM locations WHERE warehouse_id = ? AND location_code = 'DEFAULT' LIMIT 1
     `).get(warehouseId) as { id: number } | undefined;
+    if (!locRow) {
+      db.prepare(`
+        INSERT OR IGNORE INTO locations (warehouse_id, location_code, location_name)
+        SELECT id, 'DEFAULT', warehouse_name FROM warehouses WHERE id = ?
+      `).run(warehouseId);
+      locRow = db.prepare(`
+        SELECT id FROM locations WHERE warehouse_id = ? AND location_code = 'DEFAULT' LIMIT 1
+      `).get(warehouseId) as { id: number } | undefined;
+    }
     if (!locRow) return;
     db.prepare(`
       INSERT OR IGNORE INTO batch_stock_by_location (batch_id, location_id, quantity_physical, quantity_reserved, quantity_available)
@@ -1445,7 +1192,8 @@ class StockMovementModel {
     const sums = db.prepare(`
       SELECT COALESCE(SUM(bsl.quantity_physical), 0) as physical,
              COALESCE(SUM(bsl.quantity_reserved), 0) as reserved,
-             COALESCE(SUM(bsl.quantity_available), 0) as available
+             COALESCE(SUM(bsl.quantity_available), 0) as available,
+             COUNT(bsl.batch_id) as bins
       FROM batch_stock_by_location bsl
       JOIN locations l ON bsl.location_id = l.id
       WHERE l.warehouse_id = ?
@@ -1453,11 +1201,18 @@ class StockMovementModel {
           SELECT 1 FROM stock_batches sb
           WHERE sb.id = bsl.batch_id AND sb.item_id = ?
         )
-    `).get(warehouseId, itemId) as { physical: number; reserved: number; available: number };
+    `).get(warehouseId, itemId) as { physical: number; reserved: number; available: number; bins: number };
+
+    // D31 transitional rule: a row with no bin rows at all is legacy stock that
+    // migration 127 has not covered yet. Keep the mirror the caller just set
+    // instead of zeroing it. Consumption sets empty bins to 0, it never deletes
+    // them, so "no rows" always means "not mirrored", not "sold out".
+    if (sums.bins === 0) return;
 
     db.prepare(`
       UPDATE stock_balances
-      SET quantity_physical = ?, quantity_reserved = ?, quantity_available = ?, last_updated = CURRENT_TIMESTAMP
+      SET quantity_physical = ?, quantity_reserved = ?, quantity_available = ?,
+          last_updated = CURRENT_TIMESTAMP
       WHERE item_id = ? AND warehouse_id = ?
     `).run(sums.physical, sums.reserved, sums.available, itemId, warehouseId);
   }
@@ -1470,103 +1225,24 @@ class StockMovementModel {
    * legacy non-batch-tracked stock, floored at 0 per warehouse so
    * batch-tracked items never double-count). Computed read only.
    */
-  private static sellableAvailabilityByWarehouseSql(db: Database.Database): string {
-    const featureOn = isFeatureEnabled(db, 'feature_batch_locations');
+  private static sellableAvailabilityByWarehouseSql(_db: Database.Database): string {
+    // D31: one source. Units live in batch_stock_by_location, so the bin's
+    // location says where the stock sits. The batch warehouse column is gone.
+    const batchSellable = `SELECT item_id, warehouse_id, SUM(sellable) AS sellable_qty
+      FROM (
+        SELECT sb.item_id, l.warehouse_id, SUM(bsl.quantity_available) AS sellable
+        FROM stock_batches sb
+        JOIN batch_stock_by_location bsl ON sb.id = bsl.batch_id
+        JOIN locations l ON bsl.location_id = l.id
+        WHERE bsl.quantity_available > 0
+          AND (sb.halted = 0 OR sb.halted IS NULL)
+          AND ${sellableStatusClause('bsl.status_override')}
+          AND (sb.expiry_date IS NULL OR sb.expiry_date >= date('now'))
+        GROUP BY sb.item_id, l.warehouse_id
+      )
+      GROUP BY item_id, warehouse_id`;
 
-    const batchSellable = featureOn
-      ? `SELECT item_id, warehouse_id, SUM(sellable) AS sellable
-         FROM (
-           -- Batches mirrored to the location table: read the bins. This is the
-           -- authoritative source for MIRRORED units, grouped by the BIN's
-           -- warehouse — the bin, not the batch, says where stock sits.
-           SELECT sb.item_id, l.warehouse_id, SUM(bsl.quantity_available) AS sellable
-           FROM stock_batches sb
-           JOIN batch_stock_by_location bsl ON sb.id = bsl.batch_id
-           JOIN locations l ON bsl.location_id = l.id
-           WHERE bsl.quantity_available > 0
-             AND (sb.halted = 0 OR sb.halted IS NULL)
-             AND ${sellableStatusClause('bsl.status_override')}
-             AND (sb.expiry_date IS NULL OR sb.expiry_date >= date('now'))
-           GROUP BY sb.item_id, l.warehouse_id
-           UNION ALL
-           -- BUG-013: units NOT mirrored in any bin are untracked, not gone.
-           -- Coverage is PER UNIT, not per batch: a partly covered batch keeps
-           -- the mirrored part in the branch above and the remainder here. A
-           -- per-batch NOT EXISTS test would drop those remainder units.
-           SELECT sb.item_id, sb.warehouse_id,
-                  SUM(MAX(sb.quantity_remaining - COALESCE(cov.mirrored, 0), 0)) AS sellable
-           FROM stock_batches sb
-           LEFT JOIN (
-             SELECT bsl.batch_id, SUM(bsl.quantity_available) AS mirrored
-             FROM batch_stock_by_location bsl
-             WHERE bsl.quantity_available > 0
-             GROUP BY bsl.batch_id
-           ) cov ON cov.batch_id = sb.id
-           WHERE sb.quantity_remaining > 0
-             AND (sb.halted = 0 OR sb.halted IS NULL)
-             AND (sb.expiry_date IS NULL OR sb.expiry_date >= date('now'))
-           GROUP BY sb.item_id, sb.warehouse_id
-         )
-         GROUP BY item_id, warehouse_id`
-      : `SELECT sb.item_id, sb.warehouse_id, SUM(sb.quantity_remaining) AS sellable
-         FROM stock_batches sb
-         WHERE sb.quantity_remaining > 0
-           AND (sb.halted = 0 OR sb.halted IS NULL)
-           AND (sb.expiry_date IS NULL OR sb.expiry_date >= date('now'))
-         GROUP BY sb.item_id, sb.warehouse_id`;
-
-    return `
-      SELECT bs.item_id, bs.warehouse_id, bs.sellable AS sellable_qty
-      FROM (${batchSellable}) bs
-      UNION ALL
-      SELECT i.id AS item_id, sb_q.warehouse_id,
-             MAX(COALESCE(sb_q.quantity, 0) - COALESCE(ba.total, 0), 0) AS sellable_qty
-      FROM items i
-      JOIN stock_balances sb_q ON sb_q.item_id = i.id
-      LEFT JOIN (
-        -- Deduct exactly the stock the batch branch above does NOT report, so
-        -- the residual is only genuinely UNBATCHED stock.
-        --
-        -- Two traps, both hit in practice:
-        -- Warehouse attribution: the branch counts mirrored units under the
-        --    BIN's warehouse and unmirrored units under the BATCH's warehouse,
-        --    so the unmirrored total must use sb.warehouse_id, not a single
-        --    batch total grepped by one warehouse.
-        --  * Excluded batches. An expired or halted batch is filtered out of
-        --    the branch, so its units must STILL be deducted here. Otherwise
-        --    balances minus deducted leaves them in the residual and an expired
-        --    batch is sellable again. The deduction is therefore unfiltered.
-        SELECT item_id, warehouse_id, SUM(mirrored) AS total
-        FROM (
-          -- Mirrored units belong to the bin's warehouse.
-          SELECT sb.item_id, l.warehouse_id, SUM(bsl.quantity_available) AS mirrored
-          FROM stock_batches sb
-          JOIN batch_stock_by_location bsl ON sb.id = bsl.batch_id
-          JOIN locations l ON bsl.location_id = l.id
-          WHERE bsl.quantity_available > 0
-          GROUP BY sb.item_id, l.warehouse_id
-          UNION ALL
-          -- Unmirrored units belong to the batch's own warehouse. This is
-          -- quantity_remaining minus mirrored_in_this_batch, computed without
-          -- the branch's eligibility filters so an expired or halted batch
-          -- still reduces the residual instead of reappearing as sellable.
-          SELECT sb.item_id, sb.warehouse_id,
-                 SUM(MAX(sb.quantity_remaining - COALESCE(cov.mirrored, 0), 0)) AS mirrored
-          FROM stock_batches sb
-          LEFT JOIN (
-            SELECT bsl.batch_id, SUM(bsl.quantity_available) AS mirrored
-            FROM batch_stock_by_location bsl
-            WHERE bsl.quantity_available > 0
-            GROUP BY bsl.batch_id
-          ) cov ON cov.batch_id = sb.id
-          WHERE sb.quantity_remaining > 0
-          GROUP BY sb.item_id, sb.warehouse_id
-        )
-        GROUP BY item_id, warehouse_id
-      ) ba ON ba.item_id = i.id AND ba.warehouse_id = sb_q.warehouse_id
-      GROUP BY i.id, sb_q.warehouse_id
-      HAVING MAX(COALESCE(sb_q.quantity, 0) - COALESCE(ba.total, 0), 0) > 0
-    `;
+    return batchSellable;
   }
   /**
    * Per-item sellable availability (summed across warehouses) as a SQL
@@ -1614,10 +1290,9 @@ class StockMovementModel {
   }
 
   /**
-   * BUG-013 flag-ON allocator. Batches are read from the location rows and
-   * topped up with any stock that has no location coverage, then consumed
-   * location-first. Falls back to the legacy batch-level rules when no
-   * location rows exist at all.
+   * D31 allocator: the location rows are the only stock source. There is no
+   * fallback to batch totals and no standard-cost phantom, so a warehouse
+   * with no bins has nothing to sell.
    */
   private static consumeFlagOn(
     db: Database.Database,
@@ -1632,39 +1307,20 @@ class StockMovementModel {
     warnings: string[]
   ): ConsumptionEntry[] {
     const batchRows = selectLocationBatches(db, itemId, warehouseId, asOf, useFEFO);
-    mergeUncoveredBatches(db, itemId, warehouseId, asOf, useFEFO, batchRows);
-
-    // Stock exists but every batch/location is blocked or expired.
-    if (batchRows.length === 0 && availableQty > 0) {
-      assertNoBlockedStockOnly(db, itemId, warehouseId, quantity);
-    }
 
     if (batchRows.length > 0) {
       return consumeBatchesByLocation(db, itemId, warehouseId, batchRows, roundedQty, warnings);
     }
 
-    // Batches exist but carry no batch_stock_by_location rows (the rollout is
-    // transitional — API purchases create stock_batches without location rows).
-    // Consume them batch-level with the legacy rules so the sale stays
-    // batch-linked at actual cost: a standard-cost phantom sale here would
-    // consume no batch and drift GL inventory away from batch values.
-    const tracked = db.prepare(`
-      SELECT COUNT(*) AS c FROM stock_batches
-      WHERE item_id = ? AND warehouse_id = ? AND quantity_remaining > 0
-    `).get(itemId, warehouseId) as { c: number };
-    if (Number(tracked.c) > 0) {
-      return consumeLegacyStock(
-        db, itemId, warehouseId, quantity, roundedQty, asOf, useFEFO, availableQty, itemRow, warnings
-      );
+    // Stock exists but every bin is blocked or expired: say so, do not sell.
+    if (availableQty > 0) {
+      assertNoBlockedStockOnly(db, itemId, warehouseId, quantity);
     }
-
-    // Legacy case: positive warehouse stock and no batch rows at all.
-    const fallbackCost = itemRow?.standard_cost ?? 0;
-    logger.warn(
-      `[BatchCosting] No batch_stock_by_location rows for ${itemRow?.item_name || 'item'} in warehouse. ` +
-      `Using standard_cost (${fallbackCost}) for the entire ${quantity} units (legacy stock).`
+    throw new SellableStockUnavailableError(
+      itemRow?.item_name || `item ${itemId}`,
+      quantity,
+      0
     );
-    return [{ batchId: null, consumed: quantity, unitCost: fallbackCost }];
   }
 
   static consumeFromOldestBatches(
@@ -1684,23 +1340,18 @@ class StockMovementModel {
 
     const featureOn = isFeatureEnabled(db, 'feature_batch_locations');
 
-    const availableQty = resolveAvailableQuantity(db, itemId, warehouseId, roundedQty, featureOn);
+    const availableQty = resolveAvailableQuantity(db, itemId, warehouseId);
     assertAvailable(db, itemId, roundedQty, availableQty);
 
     // Check if item has expiry tracking — determines FEFO vs FIFO
     const itemRow = db.prepare('SELECT has_expiry, standard_cost, item_name FROM items WHERE id = ?').get(itemId) as { has_expiry: number; standard_cost: number; item_name: string } | undefined;
     const useFEFO = itemRow?.has_expiry === 1;
 
-    if (featureOn) {
-      return this.consumeFlagOn(
-        db, itemId, warehouseId, quantity, roundedQty, asOf, useFEFO, availableQty, itemRow, warnings ?? []
-      );
-    }
-
-    // Legacy path (feature flag off): original behavior unchanged.
-    return consumeLegacyStock(
-      db, itemId, warehouseId, quantity, roundedQty, asOf, useFEFO, availableQty, itemRow,
-      warnings ?? []
+    // D31: one source. Bin rows are the truth in BOTH flag states; the flag
+    // only described which source to READ. Migration 127 materialised every
+    // legacy batch into bins, so every path below can stay location-first.
+    return this.consumeFlagOn(
+      db, itemId, warehouseId, quantity, roundedQty, asOf, useFEFO, availableQty, itemRow, warnings ?? []
     );
   }
 
@@ -2325,6 +1976,16 @@ class StockMovementModel {
 
       // 2. WRITE_OFF movement (negative qty at the EXPIRED warehouse).
       const remarks = `[WRITE_OFF] reason=${args.reason} gl=${args.lossAccountCode} batch=${batch.batch_no}`;
+
+      // D31: zero the bin BEFORE the movement, so the mirror refresh inside
+      // recordMovement reads 0 and cannot leave the written-off quantity in
+      // stock_balances after the batch row is zeroed below.
+      db.prepare(`
+        UPDATE batch_stock_by_location
+        SET quantity_physical = 0, quantity_available = 0, updated_at = CURRENT_TIMESTAMP
+        WHERE batch_id = ?
+      `).run(targetBatchId);
+
       const movement = this.recordMovement({
         item_id: batch.item_id,
         warehouse_id: args.targetWarehouseId,
