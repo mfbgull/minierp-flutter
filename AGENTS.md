@@ -1,6 +1,6 @@
 # MiniERP
 
-First and Most important rule. Always call me or say my name Gull before every conersation or reply. Most important rule do not by pass this.
+First and Most important rule. Always call me or say my name Gull before every conersation or reply. Most important rule do not by pass this. and 2nd explain every thing to me like i am 5 year old.
 
 Flutter desktop client + Node/Express/SQLite backend in one repo.
 
