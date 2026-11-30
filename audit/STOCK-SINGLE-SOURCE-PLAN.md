@@ -124,11 +124,14 @@ already have bins. `bug013LegacyUpgrade`
 keeps its month-of-operations run, so sale, return, transfer and void stay
 covered on the upgraded copy.
 
-Known follow-up: `server/scripts/dev/audit-trace.ts` is a diagnostic harness
-that hand-writes its own SQL. It is not in `tsconfig` and CI never runs it,
-so it is stale after 135 and 136. It was already stale after 135. Port it to
-the bin model or delete it, with `auditTraceReadiness.test.ts`, in a separate
-change.
+Retired: `server/scripts/dev/audit-trace.ts` is deleted, with
+`auditTraceReadiness.test.ts`. It was a diagnostic harness that hand-wrote
+its own SQL, outside `tsconfig`, and CI never ran it. It was already stale
+after 135 and crashed on the first scenario after 136. Porting 1200 lines of
+hand-rolled writes to the bin model would create a second, weaker stock
+implementation, which is exactly what D31 removes. The same accounting paths
+are covered by the real suites: accounting invariants A-J, GL parity, batch
+and bin invariants, and the deployment rehearsals.
 
 Still open, and not part of the column drop: the flag seed in
 `add-batch-location-model.sql` stays `'0'`. That file is a frozen ledgered
