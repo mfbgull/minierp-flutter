@@ -1,0 +1,2472 @@
+{
+ "kind": "health",
+ "schema_version": 12,
+ "version": "3.34.1",
+ "generated_by": "fallow health --coverage server/coverage/coverage-final.json --max-crap 30 --no-package-baselines",
+ "elapsed_ms": 416,
+ "summary": {
+  "files_analyzed": 584,
+  "functions_analyzed": 8733,
+  "functions_above_threshold": 77,
+  "max_cyclomatic_threshold": 20,
+  "max_cognitive_threshold": 15,
+  "max_crap_threshold": 30,
+  "max_unit_size_threshold": 60,
+  "files_scored": 541,
+  "average_maintainability": 90.7,
+  "coverage_model": "istanbul",
+  "coverage_input_format": "istanbul",
+  "coverage_source_consistency": "mixed",
+  "istanbul_matched": 2304,
+  "istanbul_total": 8733,
+  "istanbul_files_matched": 231,
+  "istanbul_files_total": 233,
+  "severity_critical_count": 6,
+  "severity_high_count": 21,
+  "severity_moderate_count": 50
+ },
+ "gate_outcomes": {
+  "health-findings": {
+   "status": "fail",
+   "enforced": true,
+   "observed": 77,
+   "threshold_label": "error"
+  }
+ },
+ "findings": [
+  {
+   "path": "server/src/controllers/invoiceController.ts",
+   "name": "transaction",
+   "line": 602,
+   "col": 39,
+   "cyclomatic": 77,
+   "cognitive": 104,
+   "line_count": 453,
+   "param_count": 0,
+   "exceeded": "all",
+   "severity": "critical",
+   "effective_severity": "error",
+   "crap": 78.4,
+   "coverage_pct": 93.82716049382715,
+   "coverage_tier": "high",
+   "coverage_source": "istanbul",
+   "actions": [
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `transaction` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/controllers/inventoryController.ts",
+   "name": "createStockMovement",
+   "line": 687,
+   "col": 0,
+   "cyclomatic": 26,
+   "cognitive": 22,
+   "line_count": 83,
+   "param_count": 2,
+   "exceeded": "both",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "actions": [
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `createStockMovement` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/Invoice.ts",
+   "name": "restoreSaleBatch",
+   "line": 806,
+   "col": 33,
+   "cyclomatic": 21,
+   "cognitive": 41,
+   "line_count": 81,
+   "param_count": 1,
+   "exceeded": "both",
+   "severity": "critical",
+   "effective_severity": "error",
+   "actions": [
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `restoreSaleBatch` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/scripts/verify-reversal-rules.ts",
+   "name": "main",
+   "line": 84,
+   "col": 0,
+   "cyclomatic": 19,
+   "cognitive": 10,
+   "line_count": 558,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "critical",
+   "effective_severity": "error",
+   "crap": 380,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `main` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `main` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/config/database.ts",
+   "name": "<arrow>",
+   "line": 1510,
+   "col": 25,
+   "cyclomatic": 18,
+   "cognitive": 18,
+   "line_count": 89,
+   "param_count": 0,
+   "exceeded": "cognitive_crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 88,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `<arrow>` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `<arrow>` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/services/InvoiceCreationService.ts",
+   "name": "consumeInvoiceItems",
+   "line": 357,
+   "col": 29,
+   "cyclomatic": 18,
+   "cognitive": 32,
+   "line_count": 102,
+   "param_count": 4,
+   "exceeded": "cognitive_crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 88,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `consumeInvoiceItems` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `consumeInvoiceItems` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/__tests__/batchLocationWriteGuard.test.ts",
+   "name": "findGatedTableWrites",
+   "line": 95,
+   "col": 0,
+   "cyclomatic": 17,
+   "cognitive": 27,
+   "line_count": 57,
+   "param_count": 1,
+   "exceeded": "cognitive_crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 79.4,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `findGatedTableWrites` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `findGatedTableWrites` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/controllers/inventoryController.ts",
+   "name": "correctPhysicalCount",
+   "line": 1044,
+   "col": 0,
+   "cyclomatic": 17,
+   "cognitive": 14,
+   "line_count": 48,
+   "param_count": 2,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 32.2,
+   "coverage_pct": 62.5,
+   "coverage_tier": "partial",
+   "coverage_source": "istanbul",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `correctPhysicalCount` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `correctPhysicalCount` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/Invoice.ts",
+   "name": "reverseInvoiceItemStock",
+   "line": 687,
+   "col": 36,
+   "cyclomatic": 17,
+   "cognitive": 18,
+   "line_count": 253,
+   "param_count": 1,
+   "exceeded": "cognitive",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "actions": [
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `reverseInvoiceItemStock` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/__tests__/deploymentRehearsal.test.ts",
+   "name": "sell",
+   "line": 82,
+   "col": 0,
+   "cyclomatic": 16,
+   "cognitive": 15,
+   "line_count": 53,
+   "param_count": 3,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 71.3,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `sell` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `sell` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/Expense.ts",
+   "name": "postEditedExpense",
+   "line": 218,
+   "col": 30,
+   "cyclomatic": 16,
+   "cognitive": 18,
+   "line_count": 31,
+   "param_count": 0,
+   "exceeded": "cognitive",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "actions": [
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `postEditedExpense` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/StockMovement.ts",
+   "name": "run",
+   "line": 1832,
+   "col": 31,
+   "cyclomatic": 16,
+   "cognitive": 16,
+   "line_count": 145,
+   "param_count": 0,
+   "exceeded": "cognitive_crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 71.3,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `run` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `run` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/__tests__/glPostingMatrix.test.ts",
+   "name": "it(\"SO conversion produces subledger row plu...\")",
+   "line": 259,
+   "col": 61,
+   "cyclomatic": 15,
+   "cognitive": 6,
+   "line_count": 34,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 63.6,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `it(\"SO conversion produces subledger row plu...\")` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/__tests__/purchaseReturn.test.ts",
+   "name": "seedPO",
+   "line": 168,
+   "col": 0,
+   "cyclomatic": 15,
+   "cognitive": 14,
+   "line_count": 50,
+   "param_count": 2,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 63.6,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `seedPO` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `seedPO` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/PurchaseReturn.ts",
+   "name": "transaction",
+   "line": 603,
+   "col": 39,
+   "cyclomatic": 15,
+   "cognitive": 15,
+   "line_count": 213,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 63.6,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `transaction` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `transaction` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/__tests__/purchaseReturn.test.ts",
+   "name": "seedPurchase",
+   "line": 69,
+   "col": 0,
+   "cyclomatic": 14,
+   "cognitive": 13,
+   "line_count": 66,
+   "param_count": 2,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 56.3,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `seedPurchase` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/Invoice.ts",
+   "name": "reconsumeRestoredInvoiceItems",
+   "line": 963,
+   "col": 38,
+   "cyclomatic": 14,
+   "cognitive": 24,
+   "line_count": 110,
+   "param_count": 5,
+   "exceeded": "cognitive",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "actions": [
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `reconsumeRestoredInvoiceItems` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/Reports.ts",
+   "name": "getCashMovements",
+   "line": 1017,
+   "col": 0,
+   "cyclomatic": 14,
+   "cognitive": 14,
+   "line_count": 156,
+   "param_count": 3,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 56.3,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `getCashMovements` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/services/invoiceReturnService.ts",
+   "name": "resolveReturnBins",
+   "line": 301,
+   "col": 0,
+   "cyclomatic": 14,
+   "cognitive": 16,
+   "line_count": 58,
+   "param_count": 5,
+   "exceeded": "cognitive",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "actions": [
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `resolveReturnBins` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/services/storeCreditApplicationService.ts",
+   "name": "<arrow>",
+   "line": 66,
+   "col": 31,
+   "cyclomatic": 14,
+   "cognitive": 19,
+   "line_count": 60,
+   "param_count": 0,
+   "exceeded": "cognitive",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "actions": [
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `<arrow>` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/PurchaseReturn.ts",
+   "name": "getAll",
+   "line": 469,
+   "col": 15,
+   "cyclomatic": 13,
+   "cognitive": 12,
+   "line_count": 65,
+   "param_count": 2,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 49.5,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `getAll` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/StockMovement.ts",
+   "name": "transaction",
+   "line": 474,
+   "col": 39,
+   "cyclomatic": 13,
+   "cognitive": 13,
+   "line_count": 115,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 49.5,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `transaction` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/StockMovement.ts",
+   "name": "getAll",
+   "line": 611,
+   "col": 15,
+   "cyclomatic": 13,
+   "cognitive": 12,
+   "line_count": 85,
+   "param_count": 2,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 49.5,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `getAll` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "scripts/openspec-archive-guard.js",
+   "name": "main",
+   "line": 96,
+   "col": 0,
+   "cyclomatic": 12,
+   "cognitive": 15,
+   "line_count": 48,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "critical",
+   "effective_severity": "error",
+   "crap": 156,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `main` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/controllers/accountingController.ts",
+   "name": "parseSettleOverheadBody",
+   "line": 382,
+   "col": 0,
+   "cyclomatic": 12,
+   "cognitive": 10,
+   "line_count": 30,
+   "param_count": 2,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 43.1,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `parseSettleOverheadBody` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/controllers/inventoryController.ts",
+   "name": "parseBatchReconcileRequest",
+   "line": 1465,
+   "col": 0,
+   "cyclomatic": 12,
+   "cognitive": 10,
+   "line_count": 66,
+   "param_count": 2,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 43.1,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `parseBatchReconcileRequest` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/PurchaseReturn.ts",
+   "name": "transaction",
+   "line": 831,
+   "col": 39,
+   "cyclomatic": 12,
+   "cognitive": 18,
+   "line_count": 209,
+   "param_count": 0,
+   "exceeded": "cognitive_crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 43.1,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `transaction` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `transaction` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/StockMovement.ts",
+   "name": "postFinancialEntryForAdjustment",
+   "line": 765,
+   "col": 40,
+   "cyclomatic": 12,
+   "cognitive": 9,
+   "line_count": 83,
+   "param_count": 2,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 43.1,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `postFinancialEntryForAdjustment` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/StockMovement.ts",
+   "name": "run",
+   "line": 1578,
+   "col": 31,
+   "cyclomatic": 12,
+   "cognitive": 11,
+   "line_count": 100,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 43.1,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `run` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/services/InvoiceCreationService.ts",
+   "name": "validateInput",
+   "line": 125,
+   "col": 0,
+   "cyclomatic": 12,
+   "cognitive": 14,
+   "line_count": 10,
+   "param_count": 1,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 43.1,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `validateInput` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/scripts/lib/merge-fallow-coverage.cjs",
+   "name": "mappedScriptSource",
+   "line": 15,
+   "col": 0,
+   "cyclomatic": 11,
+   "cognitive": 9,
+   "line_count": 21,
+   "param_count": 3,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 40.5,
+   "coverage_pct": 37.5,
+   "coverage_tier": "partial",
+   "coverage_source": "istanbul",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `mappedScriptSource` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/__tests__/accountingInvariants.test.ts",
+   "name": "it(\"voiding a stock transfer twice: second a...\")",
+   "line": 470,
+   "col": 76,
+   "cyclomatic": 11,
+   "cognitive": 7,
+   "line_count": 55,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 37.1,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `it(\"voiding a stock transfer twice: second a...\")` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/__tests__/auditRegression9.test.ts",
+   "name": "it(\"splits materials + overhead between outp...\")",
+   "line": 469,
+   "col": 76,
+   "cyclomatic": 11,
+   "cognitive": 3,
+   "line_count": 63,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 37.1,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `it(\"splits materials + overhead between outp...\")` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/__tests__/invoiceRestore.test.ts",
+   "name": "insertInvoice",
+   "line": 23,
+   "col": 0,
+   "cyclomatic": 11,
+   "cognitive": 7,
+   "line_count": 33,
+   "param_count": 1,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 37.1,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `insertInvoice` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/__tests__/search.test.ts",
+   "name": "createFixture",
+   "line": 13,
+   "col": 0,
+   "cyclomatic": 11,
+   "cognitive": 11,
+   "line_count": 74,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 37.1,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `createFixture` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/config/database.ts",
+   "name": "runLedgered",
+   "line": 308,
+   "col": 0,
+   "cyclomatic": 11,
+   "cognitive": 14,
+   "line_count": 50,
+   "param_count": 3,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 37.1,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `runLedgered` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/StockMovement.ts",
+   "name": "consumeAgainstReservation",
+   "line": 1334,
+   "col": 34,
+   "cyclomatic": 11,
+   "cognitive": 13,
+   "line_count": 46,
+   "param_count": 3,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 37.1,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `consumeAgainstReservation` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/StockMovement.ts",
+   "name": "run",
+   "line": 1695,
+   "col": 31,
+   "cyclomatic": 11,
+   "cognitive": 10,
+   "line_count": 91,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 37.1,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `run` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/SupplierRefundClaim.ts",
+   "name": "prepareWriteOff",
+   "line": 295,
+   "col": 32,
+   "cyclomatic": 11,
+   "cognitive": 10,
+   "line_count": 36,
+   "param_count": 3,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 37.1,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `prepareWriteOff` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "tool/smoke-server.mjs",
+   "name": "waitForHealth",
+   "line": 36,
+   "col": 0,
+   "cyclomatic": 11,
+   "cognitive": 21,
+   "line_count": 33,
+   "param_count": 3,
+   "exceeded": "cognitive_crap",
+   "severity": "critical",
+   "effective_severity": "error",
+   "crap": 132,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `waitForHealth` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `waitForHealth` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/__tests__/accountingInvariants.test.ts",
+   "name": "it(\"holds after invoice → payment → return →...\")",
+   "line": 170,
+   "col": 95,
+   "cyclomatic": 10,
+   "cognitive": 5,
+   "line_count": 157,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 31.6,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `it(\"holds after invoice → payment → return →...\")` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/__tests__/cashTruth.test.ts",
+   "name": "it(\"an unpaid purchase contributes nothing t...\")",
+   "line": 68,
+   "col": 101,
+   "cyclomatic": 10,
+   "cognitive": 5,
+   "line_count": 36,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 31.6,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `it(\"an unpaid purchase contributes nothing t...\")` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/__tests__/purchaseVoid.test.ts",
+   "name": "seedPurchase",
+   "line": 33,
+   "col": 0,
+   "cyclomatic": 10,
+   "cognitive": 9,
+   "line_count": 52,
+   "param_count": 2,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 31.6,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `seedPurchase` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/__tests__/reverseStockRestock.test.ts",
+   "name": "it(\"return 2 then return 3 on same item; eac...\")",
+   "line": 444,
+   "col": 79,
+   "cyclomatic": 10,
+   "cognitive": 3,
+   "line_count": 66,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 31.6,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `it(\"return 2 then return 3 on same item; eac...\")` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/config/database.ts",
+   "name": "repairLegacyBOMItemsSchema",
+   "line": 1051,
+   "col": 7,
+   "cyclomatic": 10,
+   "cognitive": 9,
+   "line_count": 82,
+   "param_count": 1,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 31.6,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `repairLegacyBOMItemsSchema` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/OwnerWithdrawal.ts",
+   "name": "restoreConsumption",
+   "line": 272,
+   "col": 0,
+   "cyclomatic": 10,
+   "cognitive": 18,
+   "line_count": 81,
+   "param_count": 4,
+   "exceeded": "cognitive",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "actions": [
+    {
+     "type": "refactor-function",
+     "auto_fixable": false,
+     "description": "Refactor `restoreConsumption` to reduce complexity (extract helper functions, simplify branching)",
+     "note": "Split into smaller functions with single responsibilities. Splitting relocates branching, so it lowers this function's score without lowering the total"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/PurchaseReturn.ts",
+   "name": "assertDispositionAllowed",
+   "line": 565,
+   "col": 41,
+   "cyclomatic": 10,
+   "cognitive": 12,
+   "line_count": 30,
+   "param_count": 3,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 31.6,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `assertDispositionAllowed` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/StockMovement.ts",
+   "name": "getStockBalances",
+   "line": 915,
+   "col": 25,
+   "cyclomatic": 10,
+   "cognitive": 9,
+   "line_count": 75,
+   "param_count": 2,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 31.6,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `getStockBalances` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/models/StockMovement.ts",
+   "name": "run",
+   "line": 2003,
+   "col": 31,
+   "cyclomatic": 10,
+   "cognitive": 11,
+   "line_count": 146,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 31.6,
+   "coverage_tier": "partial",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "increase-coverage",
+     "auto_fixable": false,
+     "description": "Increase test coverage for `run` (file is reachable from existing tests; add targeted assertions for uncovered branches)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; targeted branch coverage is more efficient than scaffolding new test files when the file already has coverage"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "tool/stage-server.mjs",
+   "name": "parseArgs",
+   "line": 30,
+   "col": 0,
+   "cyclomatic": 10,
+   "cognitive": 11,
+   "line_count": 25,
+   "param_count": 1,
+   "exceeded": "crap",
+   "severity": "critical",
+   "effective_severity": "error",
+   "crap": 110,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `parseArgs` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/scripts/backfill-batches.ts",
+   "name": "backfillProductions",
+   "line": 60,
+   "col": 0,
+   "cyclomatic": 9,
+   "cognitive": 13,
+   "line_count": 117,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 90,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `backfillProductions` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "tool/smoke-server.mjs",
+   "name": "main",
+   "line": 88,
+   "col": 0,
+   "cyclomatic": 9,
+   "cognitive": 8,
+   "line_count": 77,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 90,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `main` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "audit/accounting-audit/tests/backend-controls.cjs",
+   "name": "main",
+   "line": 8,
+   "col": 0,
+   "cyclomatic": 8,
+   "cognitive": 6,
+   "line_count": 44,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 72,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `main` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "audit/accounting-audit/tests/oracle-lifecycle.cjs",
+   "name": "<arrow>",
+   "line": 85,
+   "col": 92,
+   "cyclomatic": 8,
+   "cognitive": 12,
+   "line_count": 23,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 72,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `<arrow>` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "audit/accounting-audit/tests/oracle-supplement.cjs",
+   "name": "family(\"3b\")",
+   "line": 27,
+   "col": 57,
+   "cyclomatic": 8,
+   "cognitive": 12,
+   "line_count": 12,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 72,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `family(\"3b\")` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "tool/stage-server.mjs",
+   "name": "filter",
+   "line": 69,
+   "col": 12,
+   "cyclomatic": 8,
+   "cognitive": 7,
+   "line_count": 10,
+   "param_count": 1,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 72,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `filter` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "audit/accounting-audit/tests/oracle-lifecycle.cjs",
+   "name": "api",
+   "line": 53,
+   "col": 0,
+   "cyclomatic": 7,
+   "cognitive": 6,
+   "line_count": 7,
+   "param_count": 4,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 56,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `api` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/scripts/repair-stock.ts",
+   "name": "repairOrphanedBatches",
+   "line": 205,
+   "col": 0,
+   "cyclomatic": 7,
+   "cognitive": 7,
+   "line_count": 57,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 56,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `repairOrphanedBatches` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/server.ts",
+   "name": "<arrow>",
+   "line": 135,
+   "col": 34,
+   "cyclomatic": 7,
+   "cognitive": 7,
+   "line_count": 20,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 56,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `<arrow>` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/scripts/fix-duplicate-purchase.ts",
+   "name": "resolveRepairDatabase",
+   "line": 18,
+   "col": 0,
+   "cyclomatic": 7,
+   "cognitive": 6,
+   "line_count": 18,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 56,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `resolveRepairDatabase` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "tool/stage-server.mjs",
+   "name": "stageRuntime",
+   "line": 158,
+   "col": 0,
+   "cyclomatic": 7,
+   "cognitive": 6,
+   "line_count": 37,
+   "param_count": 2,
+   "exceeded": "crap",
+   "severity": "high",
+   "effective_severity": "error",
+   "crap": 56,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `stageRuntime` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "docs/superpowers/verification/unapplied-cash-stage-d.cjs",
+   "name": "main",
+   "line": 76,
+   "col": 0,
+   "cyclomatic": 6,
+   "cognitive": 4,
+   "line_count": 26,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 42,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `main` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/scripts/repair-stock.ts",
+   "name": "run",
+   "line": 123,
+   "col": 29,
+   "cyclomatic": 6,
+   "cognitive": 8,
+   "line_count": 70,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 42,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `run` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/src/scripts/reconcile-stock-cash.ts",
+   "name": "flagDuplicatePurchases",
+   "line": 196,
+   "col": 0,
+   "cyclomatic": 6,
+   "cognitive": 9,
+   "line_count": 50,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 42,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `flagDuplicatePurchases` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "tool/smoke-server.mjs",
+   "name": "parseArgs",
+   "line": 19,
+   "col": 0,
+   "cyclomatic": 6,
+   "cognitive": 7,
+   "line_count": 12,
+   "param_count": 1,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 42,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `parseArgs` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "tool/stage-server.mjs",
+   "name": "pruneBcryptPrebuilds",
+   "line": 104,
+   "col": 7,
+   "cyclomatic": 6,
+   "cognitive": 9,
+   "line_count": 21,
+   "param_count": 1,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 42,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `pruneBcryptPrebuilds` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "audit/accounting-audit/run-verification.cjs",
+   "name": "<arrow>",
+   "line": 84,
+   "col": 11,
+   "cyclomatic": 5,
+   "cognitive": 10,
+   "line_count": 4,
+   "param_count": 1,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 30,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `<arrow>` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "audit/accounting-audit/run-verification.cjs",
+   "name": "<arrow>",
+   "line": 95,
+   "col": 3,
+   "cyclomatic": 5,
+   "cognitive": 4,
+   "line_count": 25,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 30,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `<arrow>` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "audit/accounting-audit/tests/backend-count-risk.cjs",
+   "name": "main",
+   "line": 8,
+   "col": 0,
+   "cyclomatic": 5,
+   "cognitive": 3,
+   "line_count": 25,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 30,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `main` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "audit/accounting-audit/tests/backend-extension.cjs",
+   "name": "main",
+   "line": 8,
+   "col": 0,
+   "cyclomatic": 5,
+   "cognitive": 2,
+   "line_count": 34,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 30,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `main` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "audit/accounting-audit/tests/oracle-lifecycle.cjs",
+   "name": "family",
+   "line": 73,
+   "col": 0,
+   "cyclomatic": 5,
+   "cognitive": 4,
+   "line_count": 1,
+   "param_count": 3,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 30,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `family` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "audit/accounting-audit/tests/oracle-supplement.cjs",
+   "name": "family(\"3c\")",
+   "line": 3,
+   "col": 78,
+   "cyclomatic": 5,
+   "cognitive": 5,
+   "line_count": 18,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 30,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `family(\"3c\")` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "audit/accounting-audit/tests/oracle-supplement.cjs",
+   "name": "family(\"2b\")",
+   "line": 74,
+   "col": 77,
+   "cyclomatic": 5,
+   "cognitive": 4,
+   "line_count": 11,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 30,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `family(\"2b\")` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "docs/superpowers/verification/unapplied-customer-payments.cjs",
+   "name": "fixture",
+   "line": 76,
+   "col": 2,
+   "cyclomatic": 5,
+   "cognitive": 5,
+   "line_count": 22,
+   "param_count": 1,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 30,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `fixture` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/scripts/apply-customer15-correction.ts",
+   "name": "<arrow>",
+   "line": 147,
+   "col": 15,
+   "cyclomatic": 5,
+   "cognitive": 6,
+   "line_count": 25,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 30,
+   "coverage_pct": 0,
+   "coverage_tier": "none",
+   "coverage_source": "istanbul",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `<arrow>` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "server/scripts/rollback-customer15-correction.ts",
+   "name": "<arrow>",
+   "line": 40,
+   "col": 15,
+   "cyclomatic": 5,
+   "cognitive": 4,
+   "line_count": 34,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 30,
+   "coverage_pct": 0,
+   "coverage_tier": "none",
+   "coverage_source": "istanbul",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `<arrow>` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  },
+  {
+   "path": "tool/stage-server.mjs",
+   "name": "main",
+   "line": 221,
+   "col": 0,
+   "cyclomatic": 5,
+   "cognitive": 4,
+   "line_count": 24,
+   "param_count": 0,
+   "exceeded": "crap",
+   "severity": "moderate",
+   "effective_severity": "error",
+   "crap": 30,
+   "coverage_tier": "none",
+   "coverage_source": "estimated",
+   "actions": [
+    {
+     "type": "add-tests",
+     "auto_fixable": false,
+     "description": "Add test coverage for `main` to lower its CRAP score (coverage reduces risk even without refactoring)",
+     "note": "CRAP = CC^2 * (1 - cov/100)^3 + CC; higher coverage is the fastest way to bring CRAP under threshold"
+    },
+    {
+     "type": "suppress-line",
+     "auto_fixable": false,
+     "description": "Suppress with an inline comment above the function declaration",
+     "comment": "// fallow-ignore-next-line complexity",
+     "placement": "above-function-declaration"
+    }
+   ]
+  }
+ ]
+}
