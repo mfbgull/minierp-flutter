@@ -70,6 +70,15 @@ export interface RefundClaimRow {
 
 export const CLAIM_WRITE_OFF_APPROVAL_THRESHOLD = 1000; // Rs — owner sign-off above this
 
+/** Everything a write-off decided before it posts anything. */
+interface WriteOffPlan {
+  claim: RefundClaimRow;
+  amount: number;
+  reason: string;
+  /** GL and supplier-ledger date: the requested date, else the claim date. */
+  date: string;
+}
+
 interface ClaimFilters {
   supplier_id?: number;
   status?: string;
@@ -165,6 +174,13 @@ export class SupplierRefundClaimModel {
   /** Create a claim. No GL posting — the claim is a receivable memo, not
    * money. The credit note (return path) already posted its own entry. */
   static create(data: CreateRefundClaimDTO, userId: number, db: Database.Database): RefundClaimRow {
+    const amount = this.assertCreateInput(data, db);
+    const claimId = this.insertClaim(data, amount, userId, db);
+    return this.getById(claimId, db) as RefundClaimRow;
+  }
+
+  /** Refuse a malformed claim before any row is written; returns the rounded amount. */
+  private static assertCreateInput(data: CreateRefundClaimDTO, db: Database.Database): number {
     if (!data.claim_date) throw new Error('claim_date is required');
     if (!data.supplier_id || data.supplier_id <= 0) throw new Error('A valid supplier_id is required');
     const amount = roundCurrency(Number(data.amount));
@@ -173,7 +189,15 @@ export class SupplierRefundClaimModel {
     const supplier = db.prepare('SELECT id FROM suppliers WHERE id = ?')
       .get(data.supplier_id) as { id: number } | undefined;
     if (!supplier) throw new Error(`Supplier ${data.supplier_id} not found`);
+    return amount;
+  }
 
+  private static insertClaim(
+    data: CreateRefundClaimDTO,
+    amount: number,
+    userId: number,
+    db: Database.Database,
+  ): number {
     const claimNo = generateDocNo(db, 'SRC');
     const result = db.prepare(`
       INSERT INTO supplier_refund_claims (
@@ -199,8 +223,7 @@ export class SupplierRefundClaimModel {
       userId, 'CREATE', 'SupplierRefundClaim', claimId,
       `Recorded refund claim ${claimNo}: ${amount.toFixed(2)} expected from supplier ${data.supplier_id}`,
     );
-
-    return this.getById(claimId, db) as RefundClaimRow;
+    return claimId;
   }
 
   /** Cancel a claim. Refused while live receipts are allocated to it --
@@ -262,6 +285,18 @@ export class SupplierRefundClaimModel {
     data: { amount?: number; reason: string; write_off_date?: string },
     db: Database.Database,
   ): RefundClaimRow {
+    const plan = this.prepareWriteOff(id, data, db);
+    this.postWriteOff(db, plan, userId);
+    this.applyWriteOff(db, plan, userId);
+    return this.getById(id, db) as RefundClaimRow;
+  }
+
+  /** Every guard the write-off needs, in the order the caller should hear them. */
+  private static prepareWriteOff(
+    id: number,
+    data: { amount?: number; reason: string; write_off_date?: string },
+    db: Database.Database,
+  ): WriteOffPlan {
     if (!data.reason || !data.reason.trim()) {
       throw new Error('A write-off reason is required');
     }
@@ -279,7 +314,8 @@ export class SupplierRefundClaimModel {
       );
     }
 
-    AccountingService.assertPeriodNotClosed(db, data.write_off_date || claim.claim_date, `Refund claim ${claim.claim_no}`);
+    const date = data.write_off_date || claim.claim_date;
+    AccountingService.assertPeriodNotClosed(db, date, `Refund claim ${claim.claim_no}`);
 
     // F-1 decision (Gull, 2026-11-26): a claim MAY be written off in several
     // deliberate steps, each with its own Idempotency-Key, until the missing
@@ -290,7 +326,13 @@ export class SupplierRefundClaimModel {
     // inside the caller's transaction, so write-offs can never add up to more
     // than what is still missing. The GL therefore stays at or below the
     // claim's own value.
+    return { claim, amount, reason: data.reason.trim(), date };
+  }
 
+  /** Dr 7300 Refund Write-offs / Cr AP, then mirror the AP movement on the
+   * supplier ledger so GL AP and the ledger balance stay aligned for the
+   * supplier-balance invariant. */
+  private static postWriteOff(db: Database.Database, plan: WriteOffPlan, userId: number): void {
     const writeOffAccount = AccountingService.getAccountByCode(db, '7300');
     if (!writeOffAccount) {
       throw new Error('Chart of accounts is missing required account: 7300 (Refund Write-offs)');
@@ -301,31 +343,31 @@ export class SupplierRefundClaimModel {
     }
 
     AccountingService.postEntry(db, {
-      entry_date: data.write_off_date || claim.claim_date,
-      description: `Refund claim ${claim.claim_no} write-off — ${data.reason.trim()}`,
+      entry_date: plan.date,
+      description: `Refund claim ${plan.claim.claim_no} write-off — ${plan.reason}`,
       reference_type: 'REFUND_CLAIM_WRITE_OFF',
-      reference_id: id,
+      reference_id: plan.claim.id,
       created_by: userId,
       lines: [
-        { account_id: writeOffAccount.id, debit: amount, description: `Write-off ${claim.claim_no}` },
-        { account_id: ap.id, credit: amount, description: `Claim ${claim.claim_no} balance written off` },
+        { account_id: writeOffAccount.id, debit: plan.amount, description: `Write-off ${plan.claim.claim_no}` },
+        { account_id: ap.id, credit: plan.amount, description: `Claim ${plan.claim.claim_no} balance written off` },
       ],
     });
 
-    // Supplier ledger mirrors the AP movement (AP rises −70 → 0, same as
-    // a receipt) so GL AP and the ledger balance stay aligned for the
-    // supplier-balance invariant.
     SupplierLedgerModel.createEntry({
-      supplier_id: claim.supplier_id,
-      transaction_date: data.write_off_date || claim.claim_date,
+      supplier_id: plan.claim.supplier_id,
+      transaction_date: plan.date,
       transaction_type: 'REFUND_CLAIM_WRITE_OFF',
-      reference_no: claim.claim_no,
-      debit: amount,
+      reference_no: plan.claim.claim_no,
+      debit: plan.amount,
       credit: 0,
-      description: `Refund claim ${claim.claim_no} written off: ${data.reason.trim()}`,
+      description: `Refund claim ${plan.claim.claim_no} written off: ${plan.reason}`,
     }, db);
-    SupplierLedgerModel.rebuildBalances(claim.supplier_id, db);
+    SupplierLedgerModel.rebuildBalances(plan.claim.supplier_id, db);
+  }
 
+  /** Record the amount on the claim, advance its status and log the action. */
+  private static applyWriteOff(db: Database.Database, plan: WriteOffPlan, userId: number): void {
     db.prepare(`
       UPDATE supplier_refund_claims
       SET written_off_amount = written_off_amount + ?,
@@ -333,19 +375,17 @@ export class SupplierRefundClaimModel {
           written_off_by = ?,
           written_off_reason = ?
       WHERE id = ?
-    `).run(amount, userId, data.reason.trim(), id);
+    `).run(plan.amount, userId, plan.reason, plan.claim.id);
 
-    this.recomputeStatus(id, db);
+    this.recomputeStatus(plan.claim.id, db);
 
     db.prepare(`
       INSERT INTO activity_log (user_id, action, entity_type, entity_id, description)
       VALUES (?, ?, ?, ?, ?)
     `).run(
-      userId, 'WRITE_OFF', 'SupplierRefundClaim', id,
-      `Wrote off ${amount.toFixed(2)} on refund claim ${claim.claim_no}: ${data.reason.trim()}`,
+      userId, 'WRITE_OFF', 'SupplierRefundClaim', plan.claim.id,
+      `Wrote off ${plan.amount.toFixed(2)} on refund claim ${plan.claim.claim_no}: ${plan.reason}`,
     );
-
-    return this.getById(id, db) as RefundClaimRow;
   }
 
   /** Link a receipt to a claim: record the allocation and advance the

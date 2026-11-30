@@ -830,6 +830,90 @@ describe('PRET-002 supplier refund claims', () => {
     expect(bogus.body.data).toEqual([]);
   });
 
+  // Characterization before simplifying create/writeOff: the guards and the
+  // dates they use must hold exactly as they do now.
+  function closePeriodFor(date: string) {
+    const start = `${date.slice(0, 7)}-01`;
+    const end = `${date.slice(0, 7)}-31`;
+    db.prepare(`
+      INSERT INTO accounting_periods (period_name, start_date, end_date, status)
+      VALUES (?, ?, ?, 'open')
+      ON CONFLICT(period_name) DO NOTHING
+    `).run('claim-writeoff-closed-period', start, end);
+    db.prepare("UPDATE accounting_periods SET status = 'closed' WHERE period_name = 'claim-writeoff-closed-period'").run();
+  }
+
+  function writeOffSnapshot(claimId: number) {
+    const claim = db.prepare(
+      'SELECT status, received_amount, written_off_amount, written_off_at FROM supplier_refund_claims WHERE id = ?'
+    ).get(claimId);
+    const gl = db.prepare(`
+      SELECT COUNT(*) AS n FROM journal_lines
+      WHERE reference_type = 'REFUND_CLAIM_WRITE_OFF' AND reference_id = ? AND voided = 0
+    `).get(claimId);
+    const ledger = db.prepare(
+      "SELECT COUNT(*) AS n FROM supplier_ledger WHERE transaction_type = 'REFUND_CLAIM_WRITE_OFF'"
+    ).get();
+    const log = db.prepare(
+      "SELECT COUNT(*) AS n FROM activity_log WHERE entity_type = 'SupplierRefundClaim' AND action = 'WRITE_OFF'"
+    ).get();
+    return { claim, gl, ledger, log };
+  }
+
+  it('a write-off dated inside a closed period is refused and writes nothing', async () => {
+    await seedOpeningCash(500);
+    const info = await paidPurchaseWithReturn({ total: 100 });
+    closePeriodFor('2026-09-15');
+    const before = writeOffSnapshot(info.claimId);
+
+    const refused = await request(app)
+      .post(`/api/supplier-refunds/claims/${info.claimId}/write-off`)
+      .set('Cookie', cookie)
+      .set('Idempotency-Key', '12121212-1212-4212-8212-121212121212')
+      .send({ reason: 'Closed period write-off', write_off_date: '2026-09-15' });
+
+    // A plain Error from the period guard, so the shared handler maps it to
+    // 400 — pin the status the caller really gets today.
+    expect(refused.status).toBe(400);
+    expect(String(refused.body.error)).toMatch(/closed accounting period/i);
+    expect(writeOffSnapshot(info.claimId)).toEqual(before);
+  });
+
+  it('a write-off posts on its own date, not the claim date', async () => {
+    await seedOpeningCash(500);
+    const info = await paidPurchaseWithReturn({ total: 100 });
+
+    const written = await request(app)
+      .post(`/api/supplier-refunds/claims/${info.claimId}/write-off`)
+      .set('Cookie', cookie)
+      .set('Idempotency-Key', '13131313-1313-4313-8313-131313131313')
+      .send({ reason: 'Supplier accepted a short payment', write_off_date: '2026-08-20' });
+    expect(written.status).toBe(200);
+
+    const glDates = db.prepare(`
+      SELECT DISTINCT j.line_date AS d FROM journal_lines j
+      WHERE j.reference_type = 'REFUND_CLAIM_WRITE_OFF' AND j.reference_id = ? AND j.voided = 0
+    `).all(info.claimId) as Array<{ d: string }>;
+    expect(glDates.map((row) => row.d)).toEqual(['2026-08-20']);
+
+    const ledger = db.prepare(`
+      SELECT transaction_date FROM supplier_ledger
+      WHERE transaction_type = 'REFUND_CLAIM_WRITE_OFF'
+        AND reference_no = (SELECT claim_no FROM supplier_refund_claims WHERE id = ?)
+    `).get(info.claimId) as { transaction_date: string };
+    expect(ledger.transaction_date).toBe('2026-08-20');
+  });
+
+  it('a cancelled claim cannot be written off at the model level', async () => {
+    await seedOpeningCash(500);
+    const info = await paidPurchaseWithReturn({ total: 100 });
+    const admin = db.prepare("SELECT id FROM users WHERE username = 'admin'").get() as { id: number };
+
+    SupplierRefundClaimModel.cancel(info.claimId, admin.id, 'test cancel', db);
+    expect(() => SupplierRefundClaimModel.writeOff(info.claimId, admin.id, { reason: 'late write-off' }, db))
+      .toThrow('Refund claim is cancelled');
+  });
+
 });
 
 describe('F-2 — a written-off claim must not be cancellable', () => {

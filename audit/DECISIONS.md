@@ -873,12 +873,12 @@ normally on CI, so local coverage is not CI-equivalent and never can be by
 hand. Saving a baseline from it **shrank** the baseline from 102 files to 35 —
 which would have made CI fail on 79 files that the commit removed. The repo
 rule stands: baseline the legacy backlog, gate only on what is new, and do not
-**Follow-up refactor targets (deferred, not this PR).** One of the three
-worst inherited hot spots still has no refactor:
+manufacture a baseline remotely.
 
-| Function | Where | Why it is a target |
-|---|---|---|
-| `SupplierRefundClaim.create` / `.writeOff` | `server/src/models/SupplierRefundClaim.ts` | Claim lifecycle plus GL posting in one method each |
+**Follow-up refactor targets.** All three of the worst inherited hot spots
+are refactored now: `consumeFromOldestBatches` (#28),
+`InvoiceCreationService.transaction` (#34) and
+`SupplierRefundClaim.create`/`writeOff` (#38).
 
 **Landed: `consumeFromOldestBatches` (#28).** The allocator is now a short
 date guard plus one location-first call. The refactor removed the dead
@@ -905,10 +905,21 @@ customer ledger and GL the first line already wrote, and a replayed request
 echoes the stored total, paid and balance figures without consuming stock
 again. All 307 suites and 2502 tests pass.
 
-`SupplierRefundClaim.create`/`writeOff` still has direct edge-case tests —
-excess-above-remaining and the Rs 1,000 role gate in
-`supplierRefundClaims.test.ts` — so a refactor there can be done safely
-later, as a separate change.
+**Landed: `SupplierRefundClaim.create`/`writeOff` (#38).** `create()` is now
+three lines: validate the input, insert the row with its activity log, read
+it back. `writeOff()` is four: prepare the plan (every guard, in the order
+the caller should hear them), post the entry, record the amount, read it
+back. The plan is one object — claim, amount, trimmed reason, date — so the
+posting and recording steps cannot use different dates. Nothing was
+reordered: the period guard still runs before the accounts are read, and the
+GL still posts before the claim row is updated, so a refused write-off leaves
+no trace. Three characterization tests were added first: a write-off inside a
+closed period is refused with 400 and writes nothing (claim unchanged, no GL,
+no supplier ledger row, no log), a write-off posts on its own
+`write_off_date` rather than the claim date, and a cancelled claim cannot be
+written off at the model level.
+
+**Hard rule.** Save a fallow baseline only from a CI-equivalent run — that is,
 from the coverage file CI itself produces. Never save a baseline from local
 coverage. `server/coverage/coverage-final.json` is gitignored: a local file
 encodes a different profile, and a baseline saved from it silently changes
