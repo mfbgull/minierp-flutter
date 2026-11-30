@@ -3,7 +3,6 @@ import { getNextSequenceNumber } from '../utils/sequence';
 import logger from '../utils/logger';
 import AccountingService from '../services/accountingService';
 import { sanitizeSortParams, STOCK_BALANCE_SORT_COLUMNS, STOCK_MOVEMENT_SORT_COLUMNS } from '../utils/sqlSanitizer';
-import { isFeatureEnabled } from '../utils/featureFlags';
 import { SellableStockUnavailableError } from '../types';
 import { BusinessRuleError } from '../utils/businessRuleError';
 import { roundQty, qtyEpsilon, qtyLessThan, qtyPositive } from '../utils/quantity';
@@ -139,14 +138,12 @@ type LocationBatchRow = {
   qty_avail: number;
 };
 
-type LegacyBatchRow = { id: number; quantity_remaining: number; unit_cost: number };
-
 /**
  * BUG-013 R1: the location statuses that may still be SOLD. DAMAGED stock is
  * sellable at scrap / reduced price, so it must be offered (with a warning the
  * caller raises) rather than hidden. Every other override — EXPIRED, BLOCKED,
- * QUARANTINED — stays unsellable. One shared rule so the flag-on allocator and
- * the flag-off legacy path cannot drift apart again.
+ * QUARANTINED — stays unsellable. One rule, so the allocator and the
+ * backdated-sale fallback cannot drift apart.
  */
 const SELLABLE_STATUS_OVERRIDES = ['ACTIVE', 'DAMAGED'] as const;
 
@@ -185,7 +182,7 @@ function pushUniqueWarning(warnings: string[], message: string): void {
  * BUG-013 R1: drain a batch's already-selected sellable bins by `take`
  * (bin-by-bin, oldest first) and report whether the take actually reached a
  * DAMAGED bin. `clampToZero` applies MAX(0, physical - take) for the paths
- * that drain by AVAILABLE and clamp; the flag-on allocator subtracts plainly.
+ * that drain by AVAILABLE and clamp; the allocator subtracts plainly.
  * The bins are the ones the caller selected; this only moves quantities.
  */
 function drainBinsForTake(
@@ -214,21 +211,6 @@ function drainBinsForTake(
   return { consumed: roundQty(take - Math.max(0, remaining)), hitDamaged, bins };
 }
 
-/** BUG-013 R2: warn when the sellable bins under-cover the batch take. */
-function warnMirrorShortfall(
-  warnings: string[],
-  db: Database.Database,
-  itemId: number,
-  binAvailable: number,
-  consumed: number
-): void {
-  pushUniqueWarning(
-    warnings,
-    `Item ${itemName(db, itemId)}: only ${binAvailable} unit(s) are available in the location ledger ` +
-    `for this batch, but ${consumed} were sold — the remainder came from the batch total. ` +
-    `Run the batch-location backfill to reconcile.`
-  );
-}
 
 /**
  * BUG-013: does this item have any location coverage in this warehouse? A
@@ -244,54 +226,6 @@ function hasLocationCoverage(db: Database.Database, itemId: number, warehouseId:
   `).get(warehouseId, itemId) !== undefined;
 }
 
-/**
- * BUG-013: mirror the consume on the location rows (no-op when absent). The
- * bin is drained by AVAILABLE and only when sellable, so the fallback cannot
- * eat a blocked bin or a reservation. A DAMAGED bin the take actually reached
- * raises the same warning the main path raises.
- */
-function consumeFallbackBins(
-  db: Database.Database,
-  batchId: number,
-  warehouseId: number,
-  take: number,
-  itemId: number
-): string[] {
-  const warnings: string[] = [];
-  const bins = db.prepare(`
-    SELECT bsl.id, bsl.quantity_available, bsl.status_override
-    FROM batch_stock_by_location bsl
-    JOIN locations l ON bsl.location_id = l.id
-    WHERE bsl.batch_id = ? AND l.warehouse_id = ?
-      AND bsl.quantity_available > 0
-      AND ${sellableStatusClause('bsl.status_override')}
-    ORDER BY l.created_at ASC, bsl.id ASC
-  `).all(batchId, warehouseId) as Array<{ id: number; quantity_available: number; status_override: string | null }>;
-
-  const sellableAvailable = roundQty(bins.reduce((s, b) => s + roundQty(b.quantity_available), 0));
-  const { hitDamaged } = drainBinsForTake(db, bins, take, true);
-
-  if (hitDamaged) warnings.push(damagedWarning(db, itemId));
-  if (bins.length > 0 && qtyLessThan(sellableAvailable, take)) {
-    warnMirrorShortfall(warnings, db, itemId, sellableAvailable, take);
-  }
-  return warnings;
-}
-
-/**
- * Sellable quantity for the item in the warehouse.
- *
- * `stock_balances` is the source of truth. `quantity_available` exists only
- * after the batch-location migration, so it is read only when the feature is
- * on — legacy databases (flag off, column absent) keep the old behaviour.
- *
- * With the flag on, legacy stock that predates batch costing has no
- * `batch_stock_by_location` rows, so `quantity_available` is 0 while
- * `quantity` still holds the real on-hand amount. Such stock must stay
- * consumable (the no-coverage fallback below prices it at standard cost with
- * batchId null), so fall back to `quantity` when the item has no per-location
- * coverage in this warehouse.
- */
 /**
  * Sellable units for one item in one warehouse. D31: the location bins are
  * the only source of truth. There is no fall back to stock_balances and no
@@ -1296,7 +1230,7 @@ class StockMovementModel {
    * fallback to batch totals and no standard-cost phantom, so a warehouse
    * with no bins has nothing to sell.
    */
-  private static consumeFlagOn(
+  private static consumeFromBins(
     db: Database.Database,
     itemId: number,
     warehouseId: number,
@@ -1305,7 +1239,6 @@ class StockMovementModel {
     asOf: string,
     useFEFO: boolean,
     availableQty: number,
-    itemRow: { has_expiry: number; standard_cost: number; item_name: string } | undefined,
     warnings: string[]
   ): ConsumptionEntry[] {
     const batchRows = selectLocationBatches(db, itemId, warehouseId, asOf, useFEFO);
@@ -1318,11 +1251,7 @@ class StockMovementModel {
     if (availableQty > 0) {
       assertNoBlockedStockOnly(db, itemId, warehouseId, quantity);
     }
-    throw new SellableStockUnavailableError(
-      itemRow?.item_name || `item ${itemId}`,
-      quantity,
-      0
-    );
+    throwShortfall(db, itemId, quantity, 0);
   }
 
   static consumeFromOldestBatches(
@@ -1343,15 +1272,15 @@ class StockMovementModel {
     const availableQty = resolveAvailableQuantity(db, itemId, warehouseId);
     assertAvailable(db, itemId, roundedQty, availableQty);
 
-    // Check if item has expiry tracking — determines FEFO vs FIFO
-    const itemRow = db.prepare('SELECT has_expiry, standard_cost, item_name FROM items WHERE id = ?').get(itemId) as { has_expiry: number; standard_cost: number; item_name: string } | undefined;
-    const useFEFO = itemRow?.has_expiry === 1;
+    // Expiry-tracked items consume nearest expiry first (FEFO); the rest FIFO.
+    const useFEFO = (db.prepare('SELECT has_expiry FROM items WHERE id = ?').get(itemId) as
+      | { has_expiry: number }
+      | undefined)?.has_expiry === 1;
 
-    // D31: one source. Bin rows are the truth in BOTH flag states; the flag
-    // only described which source to READ. Migration 127 materialised every
-    // legacy batch into bins, so every path below can stay location-first.
-    return this.consumeFlagOn(
-      db, itemId, warehouseId, quantity, roundedQty, asOf, useFEFO, availableQty, itemRow, warnings ?? []
+    // D31: one source. Bin rows are the truth; migration 127 materialised
+    // every legacy batch into bins, so every path stays location-first.
+    return this.consumeFromBins(
+      db, itemId, warehouseId, quantity, roundedQty, asOf, useFEFO, availableQty, warnings ?? []
     );
   }
 
@@ -1503,64 +1432,12 @@ class StockMovementModel {
       | { has_expiry: number }
       | undefined)?.has_expiry === 1;
 
-    if (isFeatureEnabled(db, 'feature_batch_locations')) {
-      const viaLocations = preReceiptFallbackWithLocations(
-        db, itemId, warehouseId, roundedQty, saleDate, useFEFO, warnings
-      );
-      if (viaLocations !== null || hasLocationCoverage(db, itemId, warehouseId)) {
-        return viaLocations;
-      }
-      // No location rows: fall through to the batch-level path (API-purchased
-      // batches predate the location layer).
-    }
-
-    // Batch-level eligibility (both flags): the as-of position must be empty
-    // and later receipts must cover the quantity.
-    const expiryFilter = useFEFO ? 'AND (expiry_date IS NULL OR expiry_date >= @sale)' : '';
-    const asOfQty = db.prepare(`
-      SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches sb
-      WHERE sb.item_id = ? AND sb.quantity_remaining > 0
-        AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl
-                    JOIN locations l ON l.id = bsl.location_id
-                    WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)
-        AND sb.received_date <= @sale
-        AND (sb.halted = 0 OR sb.halted IS NULL)
-        ${expiryFilter}
-    `).get(itemId, warehouseId, { sale: saleDate }) as { q: number };
-    if (Number(asOfQty.q) > 0) return null;
-
-    const batches = db.prepare(`
-      SELECT sb.id, sb.quantity_remaining, sb.unit_cost, sb.received_date
-      FROM stock_batches sb
-      WHERE sb.item_id = ? AND sb.quantity_remaining > 0
-        AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl
-                    JOIN locations l ON l.id = bsl.location_id
-                    WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)
-        AND (sb.halted = 0 OR sb.halted IS NULL)
-        ${expiryFilter}
-      ORDER BY sb.received_date ASC, sb.id ASC
-    `).all(itemId, warehouseId, { sale: saleDate }) as Array<LegacyBatchRow & { received_date: string }>;
-    const covered = roundQty(batches.reduce((s, b) => s + Number(b.quantity_remaining), 0));
-    if (batches.length === 0 || qtyLessThan(covered, roundedQty)) return null;
-
-    const consumption: ConsumptionEntry[] = [];
-    let remaining = roundedQty;
-    for (const batch of batches) {
-      if (remaining <= 0) break;
-      const take = roundQty(Math.min(remaining, roundQty(Number(batch.quantity_remaining))));
-      db.prepare(`
-        UPDATE stock_batches SET quantity_remaining = quantity_remaining - ? WHERE id = ?
-      `).run(take, batch.id);
-      // BUG-013: mirror the consume on the location rows (no-op when absent).
-      // The bin is drained by AVAILABLE and only when sellable, so the
-      // fallback cannot eat a blocked bin or a reservation. A DAMAGED bin the
-      // take actually reached raises the same warning the main path raises.
-      const batchWarnings = consumeFallbackBins(db, batch.id, warehouseId, take, itemId);
-      for (const w of batchWarnings) pushUniqueWarning(warnings, w);
-      consumption.push({ batchId: batch.id, consumed: take, unitCost: batch.unit_cost });
-      remaining -= take;
-    }
-    return { consumption, firstReceiptDate: batches[0].received_date, warnings };
+    // D31: bins are the only stock source. The fallback is decided and
+    // consumed location-first, and a warehouse with no bins has nothing to
+    // fall back to — the normal allocator then refuses the sale.
+    return preReceiptFallbackWithLocations(
+      db, itemId, warehouseId, roundedQty, saleDate, useFEFO, warnings
+    );
   }
 
     /**

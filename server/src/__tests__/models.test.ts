@@ -674,6 +674,53 @@ describe('StockMovementModel', () => {
         StockMovementModel.consumeFromOldestBatches(testItemId, testWhId, 20, db);
       }).toThrow('sellable stock');
     });
+
+    it('refuses a batch that has units but no bin rows (D31)', () => {
+      db.prepare('DELETE FROM stock_movements WHERE item_id = ?').run(testItemId);
+      db.prepare(`DELETE FROM batch_stock_by_location WHERE batch_id IN (SELECT id FROM stock_batches WHERE item_id = ?)`).run(testItemId);
+      db.prepare('DELETE FROM stock_batches WHERE item_id = ?').run(testItemId);
+      db.prepare('UPDATE items SET has_expiry = 0 WHERE id = ?').run(testItemId);
+
+      // Batch total says 10, but no bin holds it. D31: the bins are the only
+      // source, so there is nothing to sell — and the batch row must not move.
+      db.prepare(`INSERT INTO stock_batches (item_id, batch_no, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date)
+        VALUES (?, 'NO-BIN', 'PURCHASE', 0, 10, 10, 15, '2026-01-01')`).run(testItemId);
+      db.prepare('UPDATE stock_balances SET quantity_physical = 10 WHERE item_id = ? AND warehouse_id = ?').run(testItemId, testWhId);
+
+      expect(() => {
+        StockMovementModel.consumeFromOldestBatches(testItemId, testWhId, 4, db);
+      }).toThrow('sellable stock');
+
+      const batch = db.prepare('SELECT quantity_remaining FROM stock_batches WHERE item_id = ?').get(testItemId) as { quantity_remaining: number };
+      expect(batch.quantity_remaining).toBe(10);
+    });
+
+    it('as-of date: a batch received after the document date is not consumed', () => {
+      db.prepare('DELETE FROM stock_movements WHERE item_id = ?').run(testItemId);
+      db.prepare(`DELETE FROM batch_stock_by_location WHERE batch_id IN (SELECT id FROM stock_batches WHERE item_id = ?)`).run(testItemId);
+      db.prepare('DELETE FROM stock_batches WHERE item_id = ?').run(testItemId);
+      db.prepare('UPDATE items SET has_expiry = 0 WHERE id = ?').run(testItemId);
+
+      db.prepare(`INSERT INTO stock_batches (item_id, batch_no, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date)
+        VALUES (?, 'LATE-RECEIPT', 'PURCHASE', 0, 10, 10, 15, '2026-06-01')`).run(testItemId);
+      db.prepare('UPDATE stock_balances SET quantity_physical = 10 WHERE item_id = ? AND warehouse_id = ?').run(testItemId, testWhId);
+      mirrorSeededBatches();
+
+      // Current stock covers 4, but on 2026-01-01 the batch did not exist yet.
+      expect(() => {
+        StockMovementModel.consumeFromOldestBatches(testItemId, testWhId, 4, db, '2026-01-01');
+      }).toThrow('sellable stock');
+
+      const bin = db.prepare(`SELECT SUM(quantity_physical) AS q FROM batch_stock_by_location
+        WHERE batch_id IN (SELECT id FROM stock_batches WHERE item_id = ?)`).get(testItemId) as { q: number };
+      expect(bin.q).toBe(10);
+    });
+
+    it('rejects a negative quantity before any lookup', () => {
+      expect(() => {
+        StockMovementModel.consumeFromOldestBatches(testItemId, testWhId, -5, db);
+      }).toThrow('consumeFromOldestBatches: quantity must be positive, got -5');
+    });
   });
 
   describe('Purchase supplier/payment flow', () => {

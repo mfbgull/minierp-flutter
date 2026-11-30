@@ -875,14 +875,26 @@ which would have made CI fail on 79 files that the commit removed. The repo
 rule stands: baseline the legacy backlog, gate only on what is new, and do not
 manufacture a baseline remotely.
 
-**Follow-up refactor targets (deferred, not this PR).** The three worst
-inherited hot spots still have no refactor:
+**Follow-up refactor targets (deferred, not this PR).** Two of the three
+worst inherited hot spots still have no refactor:
 
 | Function | Where | Why it is a target |
 |---|---|---|
-| `consumeFromOldestBatches` | `server/src/models/StockMovement.ts` | Batch/FEFO loop with many branches; the deepest stock invariant path |
 | `SupplierRefundClaim.create` / `.writeOff` | `server/src/models/SupplierRefundClaim.ts` | Claim lifecycle plus GL posting in one method each |
 | `InvoiceCreationService.transaction` | `server/src/services/InvoiceCreationService.ts` | Shared write path for every invoice surface |
+
+**Landed: `consumeFromOldestBatches` (#28).** The allocator is now a short
+date guard plus one location-first call. The refactor removed the dead
+flag-off branch and its batch-level fallback in `preReceiptFallback`, the
+`consumeFallbackBins` and `warnMirrorShortfall` helpers that only that
+fallback used, the unused `LegacyBatchRow` type, the `standard_cost` field
+read that nothing consumed, and the `consumeFlagOn` name, which lied after
+D31. Three characterization tests were added first: a batch with units and
+no bins is refused and does not move, a batch received after the document
+date is not consumed, and a negative quantity throws. The batch-level
+fallback was provably unreachable: it required a batch in the warehouse but
+its own query required a bin there, so its rows were always empty. All 307
+suites and 2500 tests pass.
 
 Each has direct edge-case tests, so a refactor can be done safely later:
 `SupplierRefundClaim.create`/`writeOff` cover excess-above-remaining and the
