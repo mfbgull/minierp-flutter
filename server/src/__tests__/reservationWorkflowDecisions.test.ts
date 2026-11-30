@@ -49,8 +49,15 @@ function defaultLocation(wh: number): number {
 }
 
 function batchIdsOf(itemId: number, wh: number): number[] {
-  return (db.prepare(
-    'SELECT id FROM stock_batches WHERE item_id = ? AND warehouse_id = ? ORDER BY received_date ASC, id ASC',
+  return (db.prepare(`
+    SELECT sb.id FROM stock_batches sb
+    WHERE sb.item_id = ?
+      AND EXISTS (
+        SELECT 1 FROM batch_stock_by_location bsl
+        JOIN locations l ON l.id = bsl.location_id
+        WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?
+      )
+    ORDER BY sb.received_date ASC, sb.id ASC`,
   ).all(itemId, wh) as Array<{ id: number }>).map((r) => r.id);
 }
 
@@ -436,8 +443,8 @@ describe('Batch-only reservation (no location_id) still works end to end', () =>
       "INSERT INTO items (item_code, item_name, unit_of_measure, is_active) VALUES (?, ?, 'pcs', 1)",
     ).run(itemNo, itemNo).lastInsertRowid as number;
     const batchId = db.prepare(
-      "INSERT INTO stock_batches (batch_no, item_id, warehouse_id, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date) VALUES (?, ?, ?, 'PURCHASE', 1, 40, 40, 5, ?)",
-    ).run(itemNo, itemId, warehouse, AS_OF).lastInsertRowid as number;
+      "INSERT INTO stock_batches (batch_no, item_id, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date) VALUES (?, ?, 'PURCHASE', 1, 40, 40, 5, ?)",
+    ).run(itemNo, itemId, AS_OF).lastInsertRowid as number;
 
     const reference = `SO-BO-${Date.now()}`;
     const reservation = StockReservationModel.create({
@@ -469,8 +476,8 @@ describe('Batch-only reservation (no location_id) still works end to end', () =>
       "INSERT INTO items (item_code, item_name, unit_of_measure, is_active) VALUES (?, ?, 'pcs', 1)",
     ).run(itemNo, itemNo).lastInsertRowid as number;
     const batchId = db.prepare(
-      "INSERT INTO stock_batches (batch_no, item_id, warehouse_id, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date) VALUES (?, ?, ?, 'PURCHASE', 1, 40, 40, 5, ?)",
-    ).run(itemNo, itemId, warehouse, AS_OF).lastInsertRowid as number;
+      "INSERT INTO stock_batches (batch_no, item_id, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date) VALUES (?, ?, 'PURCHASE', 1, 40, 40, 5, ?)",
+    ).run(itemNo, itemId, AS_OF).lastInsertRowid as number;
     const reference = `SO-BO-REST-${Date.now()}`;
 
     const created = await request(app)

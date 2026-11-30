@@ -42,7 +42,8 @@ function binRow(): BinRow {
             bsl.quantity_reserved, bsl.quantity_available
        FROM batch_stock_by_location bsl
        JOIN stock_batches sb ON sb.id = bsl.batch_id
-      WHERE sb.item_id = ? AND sb.warehouse_id = ?`,
+       JOIN locations l ON l.id = bsl.location_id
+      WHERE sb.item_id = ? AND l.warehouse_id = ?`,
   ).get(itemId, warehouseId) as BinRow | undefined;
   if (!row) throw new Error('bin row missing');
   return row;

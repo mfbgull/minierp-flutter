@@ -110,6 +110,37 @@ export function seedCustomers(db: Database.Database, count = 3): void {
   })();
 }
 
+/**
+ * D31: a batch no longer has a warehouse column. A fixture that seeds a batch
+ * directly must also seed the DEFAULT bin of the warehouse it belongs to, or
+ * every per-warehouse read (stock list, reports, transfers) cannot see it.
+ * Returns the bin's location id.
+ */
+export function seedBatchBin(
+  db: Database.Database,
+  batchId: number,
+  warehouseId: number,
+  quantity: number,
+): number {
+  db.prepare(
+    `INSERT OR IGNORE INTO locations (warehouse_id, location_code, location_name)
+     VALUES (?, 'DEFAULT', 'Main')`
+  ).run(warehouseId);
+  const loc = db.prepare(
+    `SELECT id FROM locations WHERE warehouse_id = ? AND location_code = 'DEFAULT'`
+  ).get(warehouseId) as { id: number };
+  db.prepare(
+    `INSERT INTO batch_stock_by_location
+       (batch_id, location_id, quantity_physical, quantity_reserved, quantity_available)
+     VALUES (?, ?, ?, 0, ?)
+     ON CONFLICT(batch_id, location_id) DO UPDATE SET
+       quantity_physical = excluded.quantity_physical,
+       quantity_available = excluded.quantity_available,
+       updated_at = CURRENT_TIMESTAMP`
+  ).run(batchId, loc.id, quantity, quantity);
+  return loc.id;
+}
+
 export function seedHistoricalLedger(db: Database.Database): void {
   const customer = db.prepare(
     `INSERT INTO customers

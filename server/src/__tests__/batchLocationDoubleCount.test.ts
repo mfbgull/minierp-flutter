@@ -52,10 +52,10 @@ function makeWarehouse(code: string): number {
 function makeBatch(itemId: number, warehouseId: number, remaining: number): number {
   return Number(
     db.prepare(
-      `INSERT INTO stock_batches (batch_no, item_id, warehouse_id, source_type, source_id,
+      `INSERT INTO stock_batches (batch_no, item_id, source_type, source_id,
                                   quantity_original, quantity_remaining, unit_cost, received_date)
-       VALUES (?, ?, ?, 'OPENING', 0, ?, ?, 10, '2026-01-01')`,
-    ).run(`DC-B-${Date.now()}-${Math.floor(process.hrtime()[1])}`, itemId, warehouseId, remaining, remaining).lastInsertRowid,
+       VALUES (?, ?, 'OPENING', 0, ?, ?, 10, '2026-01-01')`,
+    ).run(`DC-B-${Date.now()}-${Math.floor(process.hrtime()[1])}`, itemId, remaining, remaining).lastInsertRowid,
   );
 }
 

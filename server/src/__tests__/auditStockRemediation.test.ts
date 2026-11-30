@@ -60,8 +60,8 @@ describe('audited count and production economics', () => {
       // Explicit location fixture: direct purchases do not assign bins.
       db.prepare("INSERT OR IGNORE INTO locations(warehouse_id,location_code,location_name) VALUES(?,'DEFAULT','Count bin')").run(warehouse);
       db.prepare(`INSERT OR REPLACE INTO batch_stock_by_location(batch_id,location_id,quantity_physical,quantity_reserved,quantity_available)
-        SELECT b.id,l.id,b.quantity_remaining,0,b.quantity_remaining FROM stock_batches b JOIN locations l ON l.warehouse_id=b.warehouse_id
-        WHERE b.item_id=? AND l.location_code='DEFAULT'`).run(item);
+        SELECT b.id,l.id,b.quantity_remaining,0,b.quantity_remaining FROM stock_batches b JOIN locations l ON l.warehouse_id=?
+        WHERE b.item_id=? AND l.location_code='DEFAULT'`).run(warehouse, item);
       StockMovementModel.syncStockBalancesExtension(item, warehouse, db);
     }
     const id = await count([[item, 2]]);
@@ -103,8 +103,8 @@ describe('audited count and production economics', () => {
     await purchaseStock(item, warehouse, 2, 10, cookie);
     db.prepare("INSERT OR IGNORE INTO locations(warehouse_id,location_code,location_name) VALUES(?,'DEFAULT','Surplus bin')").run(warehouse);
     db.prepare(`INSERT OR REPLACE INTO batch_stock_by_location(batch_id,location_id,quantity_physical,quantity_reserved,quantity_available)
-      SELECT b.id,l.id,b.quantity_remaining,0,b.quantity_remaining FROM stock_batches b JOIN locations l ON l.warehouse_id=b.warehouse_id
-      WHERE b.item_id=? AND l.location_code='DEFAULT'`).run(item);
+      SELECT b.id,l.id,b.quantity_remaining,0,b.quantity_remaining FROM stock_batches b JOIN locations l ON l.warehouse_id=?
+      WHERE b.item_id=? AND l.location_code='DEFAULT'`).run(warehouse, item);
     StockMovementModel.syncStockBalancesExtension(item, warehouse, db);
     const id = await count([[item, 3]]);
     const quantity = () => db.prepare(`SELECT SUM(l.quantity_physical) AS physical FROM batch_stock_by_location l JOIN stock_batches b ON b.id=l.batch_id WHERE b.item_id=?`).get(item);

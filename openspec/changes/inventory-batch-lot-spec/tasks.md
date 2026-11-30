@@ -83,7 +83,7 @@ consumption (no-batch fallback), transfer consume + void (both sides
 restored exactly). Fixed during smoke: 6 controllers used never-set
 `req.app.get('db')` — now use the imported singleton; flag-on gate no
 longer blocks legacy no-batch stock.
-- [ ] 8.6 Remove old schema columns (`stock_batches.warehouse_id`, `stock_balances.quantity`) in next release. **Depends on BUG-013** (`docs/bugs.md`). The `feature_batch_locations` flag must first be safe to enable: backfill `batch_stock_by_location` from `stock_batches`, write location rows regardless of the flag, add a drift check, and pass a "legacy DB with batches, flip the flag on, sales still work" test. Only then are the new columns the sole source of truth. Removing the old columns earlier leaves no fallback if the flag is turned on.
+- [x] 8.6 Remove old schema columns (`stock_batches.warehouse_id`, `stock_balances.quantity`) in next release. **Depends on BUG-013** (`docs/bugs.md`). The `feature_batch_locations` flag must first be safe to enable: backfill `batch_stock_by_location` from `stock_batches`, write location rows regardless of the flag, add a drift check, and pass a "legacy DB with batches, flip the flag on, sales still work" test. Only then are the new columns the sole source of truth. Removing the old columns earlier leaves no fallback if the flag is turned on.
 
   **Deferred 2026-11-14. Preconditions are not met. Do not tick this box
   and do not drop the columns yet.** 8.5 marked the production flip done,
@@ -187,11 +187,19 @@ longer blocks legacy no-batch stock.
 
   **D31 update (2026-11-29).** Gull ruled that no install holds real stock, so
   the drop starts now instead of waiting for a release gate. Migration 135
-  removes `stock_balances.quantity`; every reader and writer now uses
-  `batch_stock_by_location` and the three mirror columns. The full server suite
-  passes in both flag states. `stock_batches.warehouse_id` still has about 33
-  write sites and readers, so migration 136 and those edits are the remaining
-  work. The box stays open until 136 lands.
+  removes `stock_balances.quantity`; migration 136 removes
+  `stock_batches.warehouse_id`. Every reader, writer, script and test moved to
+  `batch_stock_by_location` and the three mirror columns. A batch's warehouse
+  now comes from its bins. The dev database rebuilt clean: column gone, zero
+  drift, zero `foreign_key_check` rows, no batch without a bin. The full server
+  suite passes in both flag states.
+
+  Four rehearsals changed shape, because no database can hold a batch with no
+  bin after 136: `bug013LegacyUpgradeRehearsal.test.ts` now rehearses 136,
+  `batchLocationBackfill.test.ts` and `batchLocationBackfillReserved.test.ts`
+  drive the live write paths and the mirror repair (132) instead of replaying
+  127, and `deploymentRehearsal.test.ts` flips the flag on a database whose
+  batches already have bins. The flag seed still stays `'0'`; that is a product call.
 
 Rollout procedure (verified on the dev database):
 

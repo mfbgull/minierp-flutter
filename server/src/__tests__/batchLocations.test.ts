@@ -2,13 +2,12 @@
 // 7.1–7.4, 7.9, 7.10): batch_stock_by_location CRUD + computed
 // quantity_available, reservation create/release/consume idempotency,
 // batch-status derivation and overrides, FEFO/FIFO skipping
-// non-ACTIVE locations, backfill validation, and the feature-flag
-// off/on behavioral contract.
+// non-ACTIVE locations, and the feature-flag off/on behavioral contract.
+// (The 7.9 backfill suite retired with D31; see the note at its old site.)
 
 import Database from 'better-sqlite3';
 import StockMovementModel from '../models/StockMovement';
 import { StockReservationModel } from '../models/StockReservation';
-import { runBackfillBatchLocations } from '../migrations/backfillBatchLocations';
 import { getEffectiveBatchStatus, setBatchStatusOverride } from '../utils/batchStatus';
 import { isFeatureEnabled, setFeatureEnabled } from '../utils/featureFlags';
 import { createFixtureDb, cleanupFixtureDbs } from './helpers/productionSchema';
@@ -53,8 +52,8 @@ function seedBatch(
   const expiry = opts.expiry === undefined ? null : opts.expiry;
   const r = db
     .prepare(
-      `INSERT INTO stock_batches (batch_no,item_id,warehouse_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date,expiry_date)
-       VALUES (?,1,1,'PURCHASE',1,?,?,?,? ,?)`
+      `INSERT INTO stock_batches (batch_no,item_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date,expiry_date)
+       VALUES (?,1,'PURCHASE',1,?,?,?,?,?)`
     )
     .run(opts.batchNo, opts.qty, opts.qty, opts.cost ?? 10, received, expiry);
   const batchId = r.lastInsertRowid as number;
@@ -301,45 +300,9 @@ describe('7.4 FEFO/FIFO skips non-ACTIVE locations', () => {
   });
 });
 
-describe('7.9 backfill: one location row per existing batch', () => {
-  it('creates exactly one DEFAULT location row per batch; idempotent; balances updated', () => {
-    const db = createFixture();
-    // Pre-feature state: two batches in stock_batches only
-    db.prepare(
-      `INSERT INTO stock_batches (batch_no,item_id,warehouse_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date)
-       VALUES ('OLD-1',1,1,'PURCHASE',1,20,20,5,'2026-01-01')`
-    ).run();
-    db.prepare(
-      `INSERT INTO stock_batches (batch_no,item_id,warehouse_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date)
-       VALUES ('OLD-2',1,1,'PURCHASE',2,30,30,6,'2026-02-01')`
-    ).run();
-    db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical) VALUES (1,1,50)`).run();
-
-    const inserted1 = runBackfillBatchLocations(db);
-    expect(inserted1).toBe(2);
-
-    const rows = db
-      .prepare(`SELECT sb.batch_no, l.location_code, bsl.quantity_physical, bsl.quantity_available FROM batch_stock_by_location bsl JOIN stock_batches sb ON sb.id=bsl.batch_id JOIN locations l ON l.id=bsl.location_id ORDER BY sb.batch_no`)
-      .all() as { batch_no: string; location_code: string; quantity_physical: number; quantity_available: number }[];
-    expect(rows).toHaveLength(2);
-    expect(rows[0].location_code).toBe('DEFAULT');
-    expect(rows[0].quantity_physical).toBe(20);
-    expect(rows[1].location_code).toBe('DEFAULT');
-    expect(rows[1].quantity_physical).toBe(30);
-
-    // stock_balances extension columns synced
-    const bal = db.prepare(`SELECT quantity_physical, quantity_reserved, quantity_available FROM stock_balances WHERE item_id=1 AND warehouse_id=1`).get() as { quantity_physical: number; quantity_reserved: number; quantity_available: number };
-    expect(bal.quantity_physical).toBe(50);
-    expect(bal.quantity_available).toBe(50);
-    expect(bal.quantity_reserved).toBe(0);
-
-    // Idempotent: second run inserts nothing
-    const inserted2 = runBackfillBatchLocations(db);
-    expect(inserted2).toBe(0);
-    const count = (db.prepare(`SELECT COUNT(*) AS c FROM batch_stock_by_location`).get() as { c: number }).c;
-    expect(count).toBe(2);
-  });
-});
+// D31: the 7.9 backfill suite is retired with fn.backfillBatchLocations.
+// The step read stock_batches.warehouse_id, which migration 136 drops, and
+// every add path now seeds a bin ungated, so there is nothing left to test.
 
 describe('7.10 feature flag off vs on behavior', () => {
   it('flag off: legacy path (quantity_remaining) is used; reservations rejected', () => {

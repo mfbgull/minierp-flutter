@@ -64,7 +64,11 @@ function secondLocation(wh: number, code: string): number {
 
 function batchIdOf(itemId: number, wh: number): number {
   return (db.prepare(
-    'SELECT id FROM stock_batches WHERE item_id = ? AND warehouse_id = ? ORDER BY id DESC LIMIT 1',
+    `SELECT sb.id FROM stock_batches sb
+     WHERE sb.item_id = ?
+       AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id
+                   WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)
+     ORDER BY sb.id DESC LIMIT 1`,
   ).get(itemId, wh) as { id: number }).id;
 }
 
@@ -80,7 +84,10 @@ function binRow(batchId: number, locationId: number): {
 
 function masterQty(itemId: number, wh: number): number {
   const r = db.prepare(
-    'SELECT COALESCE(SUM(quantity_remaining), 0) as q FROM stock_batches WHERE item_id = ? AND warehouse_id = ?',
+    `SELECT COALESCE(SUM(sb.quantity_remaining), 0) AS q FROM stock_batches sb
+     WHERE sb.item_id = ?
+       AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id
+                   WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)`,
   ).get(itemId, wh) as { q: number };
   return r.q;
 }
@@ -337,9 +344,14 @@ describe('BUG-013 R4: legacy consume respects reservations (flag OFF)', () => {
     const status = await sell(itemId, 1, 'r4d');
 
     // D31: no bin rows means no stock. The master batch total is not a
-    // second pool, so the sale is refused and the balance stays put.
+    // second pool, so the sale is refused and the balance stays put. The
+    // batch still holds its 5 units, which is exactly the defect the bin
+    // layer exists to catch.
     expect(status).toBe(400);
-    expect(masterQty(itemId, warehouseA)).toBe(5);
+    const stillHeld = db.prepare(
+      'SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches WHERE item_id = ?',
+    ).get(itemId) as { q: number };
+    expect(Number(stillHeld.q)).toBe(5);
   });
 
   it('R4-e: a fully reserved bin cannot serve a sale (bins under-cover)', async () => {

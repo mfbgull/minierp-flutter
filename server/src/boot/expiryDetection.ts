@@ -67,14 +67,21 @@ export function runExpiryDetection(db: Database.Database): {
   //    must stay in the candidate list so it fails loudly in the per-batch
   //    handler below. An INNER JOIN would quietly drop it, turning a
   //    surfaced integrity error into a silent no-op.
+  //    D31: a batch has no warehouse column. Ask its bins instead: skip a
+  //    batch whose stock already sits in EXPIRED, keep one with no bins so the
+  //    per-batch handler below reports it instead of dropping it silently.
   const candidates = db.prepare(`
-    SELECT sb.id, sb.batch_no, sb.item_id, sb.warehouse_id,
+    SELECT sb.id, sb.batch_no, sb.item_id,
            sb.quantity_remaining, sb.unit_cost, sb.expiry_date
     FROM stock_batches sb
     LEFT JOIN items i ON i.id = sb.item_id
     WHERE sb.expiry_date < ?
       AND sb.quantity_remaining > 0
-      AND sb.warehouse_id <> ?
+      AND NOT EXISTS (
+        SELECT 1 FROM batch_stock_by_location bsl
+        JOIN locations l ON l.id = bsl.location_id
+        WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?
+      )
       AND (i.id IS NULL OR COALESCE(i.has_expiry, 0) = 1)
       AND NOT EXISTS (
         SELECT 1 FROM stock_movements sm
@@ -85,7 +92,6 @@ export function runExpiryDetection(db: Database.Database): {
     id: number;
     batch_no: string;
     item_id: number;
-    warehouse_id: number;
     quantity_remaining: number;
     unit_cost: number | null;
     expiry_date: string | null;

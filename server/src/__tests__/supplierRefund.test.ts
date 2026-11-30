@@ -58,9 +58,9 @@ function seedReturn(db: Database.Database, opts: { cash?: number; disposition?: 
 
   const batch = db.prepare(`
     INSERT INTO stock_batches (
-      batch_no, item_id, warehouse_id, source_type, source_id,
+      batch_no, item_id, source_type, source_id,
       quantity_original, quantity_remaining, unit_cost, received_date
-    ) VALUES (?, 1, 1, 'PURCHASE', ?, ?, ?, ?, '2026-07-01')
+    ) VALUES (?, 1, 'PURCHASE', ?, ?, ?, ?, '2026-07-01')
   `).run(`BATCH-SR-${seedCounter}`, purchaseId, qty, qty, unitCost);
   // D31: a purchase return draws from bins, so the seeded batch needs one.
   StockMovementModel.syncBatchStockByLocationForNewBatch(Number(batch.lastInsertRowid), 1, qty, db);

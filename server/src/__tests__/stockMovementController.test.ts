@@ -71,13 +71,12 @@ describe('inventoryController.createStockMovement', () => {
     batches.forEach((batch, index) => {
       const inserted = db.prepare(
         `INSERT INTO stock_batches (
-           batch_no, item_id, warehouse_id, source_type, source_id,
+           batch_no, item_id, source_type, source_id,
            quantity_original, quantity_remaining, unit_cost, received_date
-         ) VALUES (?, ?, ?, 'PURCHASE', ?, ?, ?, ?, '2026-01-01')`,
+         ) VALUES (?, ?, 'PURCHASE', ?, ?, ?, ?, '2026-01-01')`,
       ).run(
         `SM-BATCH-${Date.now()}-${seq}-${index}`,
         itemId,
-        warehouseId,
         900000 + seq * 10 + index,
         batch.quantity,
         batch.quantity,

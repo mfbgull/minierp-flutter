@@ -48,10 +48,10 @@ function createItem(name: string, standardCost: number): number {
 function createBatch(itemId: number, warehouseId: number, qty: number, unitCost: number, receivedDate: string): number {
   const res = db.prepare(`
     INSERT INTO stock_batches (
-      batch_no, item_id, warehouse_id, source_type, source_id,
+      batch_no, item_id, source_type, source_id,
       quantity_original, quantity_remaining, unit_cost, received_date
-    ) VALUES (?, ?, ?, 'PURCHASE', 0, ?, ?, ?, ?)
-  `).run(uniqueCode('OE-BATCH'), itemId, warehouseId, qty, qty, unitCost, receivedDate);
+    ) VALUES (?, ?, 'PURCHASE', 0, ?, ?, ?, ?)
+  `).run(uniqueCode('OE-BATCH'), itemId, qty, qty, unitCost, receivedDate);
   const batchId = res.lastInsertRowid as number;
   StockMovementModel.recordMovement({
     item_id: itemId,

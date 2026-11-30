@@ -40,8 +40,16 @@ function defaultLocation(wh: number): number {
 }
 
 function batchIdsOf(itemId: number, wh: number): number[] {
-  return (db.prepare(
-    'SELECT id FROM stock_batches WHERE item_id = ? AND warehouse_id = ? ORDER BY received_date ASC, id ASC',
+  // D31: a batch belongs to a warehouse only through its bin rows.
+  return (db.prepare(`
+    SELECT sb.id FROM stock_batches sb
+    WHERE sb.item_id = ?
+      AND EXISTS (
+        SELECT 1 FROM batch_stock_by_location bsl
+        JOIN locations l ON l.id = bsl.location_id
+        WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?
+      )
+    ORDER BY sb.received_date ASC, sb.id ASC`,
   ).all(itemId, wh) as Array<{ id: number }>).map((r) => r.id);
 }
 

@@ -46,11 +46,11 @@ function seedBatchWithBin(
   const batch = db
     .prepare(
       `INSERT INTO stock_batches
-         (batch_no, item_id, warehouse_id, source_type, source_id,
+         (batch_no, item_id, source_type, source_id,
           quantity_original, quantity_remaining, unit_cost, received_date)
-       VALUES (?, ?, ?, 'PURCHASE', 1, ?, ?, 2, '2026-01-01')`
+       VALUES (?, ?, 'PURCHASE', 1, ?, ?, 2, '2026-01-01')`
     )
-    .run(`PAR-BATCH-${suffix}`, item.lastInsertRowid, warehouse.lastInsertRowid, originalQuantity, binQuantity);
+    .run(`PAR-BATCH-${suffix}`, item.lastInsertRowid, originalQuantity, binQuantity);
   const location = db
     .prepare(
       `INSERT INTO locations (warehouse_id, location_code, location_name)
@@ -87,11 +87,11 @@ function seedBatchForItem(
   const batch = db
     .prepare(
       `INSERT INTO stock_batches
-         (batch_no, item_id, warehouse_id, source_type, source_id,
+         (batch_no, item_id, source_type, source_id,
           quantity_original, quantity_remaining, unit_cost, received_date)
-       VALUES (?, ?, ?, 'PURCHASE', 1, ?, ?, 2, '2026-01-01')`
+       VALUES (?, ?, 'PURCHASE', 1, ?, ?, 2, '2026-01-01')`
     )
-    .run(`PAR-BATCH2-${suffix}`, seed.itemId, seed.warehouseId, binQuantity, binQuantity);
+    .run(`PAR-BATCH2-${suffix}`, seed.itemId, binQuantity, binQuantity);
   const location = db
     .prepare(
       `INSERT INTO locations (warehouse_id, location_code, location_name)

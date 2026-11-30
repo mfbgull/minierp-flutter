@@ -215,8 +215,17 @@ export function stockImbalances(db = defaultDb): Violation[] {
            COALESCE(sb.quantity_physical, 0) - COALESCE(b.total, 0) AS diff
     FROM stock_balances sb
     FULL OUTER JOIN (
-      SELECT item_id, warehouse_id, SUM(quantity_remaining) AS total
-      FROM stock_batches GROUP BY item_id, warehouse_id
+      -- D31: a batch's warehouse comes from its bins. Attribute the batch to
+      -- the warehouse of its largest bin (the same rule the stock list uses).
+      SELECT sb.item_id, l.warehouse_id, SUM(sb.quantity_remaining) AS total
+      FROM stock_batches sb
+      JOIN batch_stock_by_location bsl ON bsl.id = (
+        SELECT id FROM batch_stock_by_location
+        WHERE batch_id = sb.id
+        ORDER BY quantity_physical DESC, id ASC LIMIT 1
+      )
+      JOIN locations l ON l.id = bsl.location_id
+      GROUP BY sb.item_id, l.warehouse_id
     ) b ON b.item_id = sb.item_id AND b.warehouse_id = sb.warehouse_id
     WHERE ABS(COALESCE(sb.quantity_physical, 0) - COALESCE(b.total, 0)) > 0.005
   `).all() as unknown as Violation[];
@@ -256,12 +265,18 @@ export function batchLocationDriftImbalances(db = defaultDb): Violation[] {
   // Per item+warehouse. The per-batch check can pass while two batches of the
   // same item disagree and cancel out, so total item stock is judged on its own.
   const perItem = db.prepare(`
-    SELECT sb.item_id || '/' || sb.warehouse_id AS label,
-           SUM(bsl.quantity_available) - SUM(sb.quantity_remaining) AS diff
+    WITH bins AS (
+      SELECT bsl.batch_id, l.warehouse_id, SUM(bsl.quantity_available) AS avail
+      FROM batch_stock_by_location bsl
+      JOIN locations l ON l.id = bsl.location_id
+      GROUP BY bsl.batch_id, l.warehouse_id
+    )
+    SELECT sb.item_id || '/' || bins.warehouse_id AS label,
+           SUM(bins.avail) - SUM(sb.quantity_remaining) AS diff
     FROM stock_batches sb
-    JOIN batch_stock_by_location bsl ON bsl.batch_id = sb.id
-    GROUP BY sb.item_id, sb.warehouse_id
-    HAVING SUM(bsl.quantity_available) - SUM(sb.quantity_remaining) > 0.005
+    JOIN bins ON bins.batch_id = sb.id
+    GROUP BY sb.item_id, bins.warehouse_id
+    HAVING SUM(bins.avail) - SUM(sb.quantity_remaining) > 0.005
   `).all() as unknown as Violation[];
 
   // Per location bin. One bin can over-report while another under-reports it,

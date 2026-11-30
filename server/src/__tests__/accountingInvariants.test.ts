@@ -131,10 +131,10 @@ function postOpeningInventoryGL(amount: number, label: string): void {
 async function seedStock(itemId: number, warehouseId: number, qty: number, unitCost: number): Promise<void> {
   const seeded = db.prepare(`
     INSERT INTO stock_batches (
-      batch_no, item_id, warehouse_id, source_type, source_id,
+      batch_no, item_id, source_type, source_id,
       quantity_original, quantity_remaining, unit_cost, received_date
-    ) VALUES ('INV-SEED-' || ?, ?, ?, 'OPENING', 0, ?, ?, ?, '2026-09-01')
-  `).run(seq, itemId, warehouseId, qty, qty, unitCost);
+    ) VALUES ('INV-SEED-' || ?, ?, 'OPENING', 0, ?, ?, ?, '2026-09-01')
+  `).run(seq, itemId, qty, qty, unitCost);
   db.prepare(`
     INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)
   `).run(itemId, warehouseId, qty);
@@ -598,10 +598,10 @@ describe('Reconciliation invariants F-I over transaction lifecycle', () => {
     const batchNo = `FI-SEED-${seedCounter}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const seeded = db.prepare(`
       INSERT INTO stock_batches (
-        batch_no, item_id, warehouse_id, source_type, source_id,
+        batch_no, item_id, source_type, source_id,
         quantity_original, quantity_remaining, unit_cost, received_date
-      ) VALUES (?, ?, ?, 'OPENING', 0, ?, ?, ?, '2026-09-01')
-    `).run(batchNo, itemId, warehouseId, qty, qty, unitCost);
+      ) VALUES (?, ?, 'OPENING', 0, ?, ?, ?, '2026-09-01')
+    `).run(batchNo, itemId, qty, qty, unitCost);
     db.prepare(`INSERT OR REPLACE INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)`)
       .run(itemId, warehouseId, qty);
     // The app's own OPENING path mirrors its batch into the warehouse DEFAULT
@@ -1461,12 +1461,16 @@ function plantBalance(itemId: number, warehouseId: number, qty: number): void {
 
 function plantBatch(itemId: number, warehouseId: number, qty: number, unitCost: number): void {
   seq += 1;
-  db.prepare(`
+  const inserted = db.prepare(`
     INSERT INTO stock_batches (
-      batch_no, item_id, warehouse_id, source_type, source_id,
+      batch_no, item_id, source_type, source_id,
       quantity_original, quantity_remaining, unit_cost, received_date
-    ) VALUES ('INV-E-SEED-' || ?, ?, ?, 'OPENING', 0, ?, ?, ?, '2026-09-01')
-  `).run(seq, itemId, warehouseId, qty, qty, unitCost);
+    ) VALUES ('INV-E-SEED-' || ?, ?, 'OPENING', 0, ?, ?, ?, '2026-09-01')
+  `).run(seq, itemId, qty, qty, unitCost);
+  // D31: a batch's warehouse lives on its bins now. Seed the DEFAULT bin the
+  // add path writes, or the batch is invisible to every per-warehouse query.
+  StockMovementModel.syncBatchStockByLocationForNewBatch(
+    Number(inserted.lastInsertRowid), warehouseId, qty, db);
 }
 
 function purgePlantedStock(itemId: number): void {
@@ -1637,10 +1641,10 @@ describe('batch reconciliation keeps the invariants', () => {
 
     const batch = db.prepare(`
       INSERT INTO stock_batches (
-        batch_no, item_id, warehouse_id, source_type, source_id,
+        batch_no, item_id, source_type, source_id,
         quantity_original, quantity_remaining, unit_cost, received_date
-      ) VALUES (?, ?, ?, 'OPENING', 0, ?, ?, ?, '2026-09-01')
-    `).run(`INV-RECON-${Date.now()}-${seq++}`, itemId, warehouseId, originalQty, remainingQty, unitCost);
+      ) VALUES (?, ?, 'OPENING', 0, ?, ?, ?, '2026-09-01')
+    `).run(`INV-RECON-${Date.now()}-${seq++}`, itemId, originalQty, remainingQty, unitCost);
     const batchId = Number(batch.lastInsertRowid);
     db.prepare(`INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)`)
       .run(itemId, warehouseId, remainingQty);
@@ -1694,10 +1698,10 @@ describe('batch reconciliation keeps the invariants', () => {
 
     const batch = db.prepare(`
       INSERT INTO stock_batches (
-        batch_no, item_id, warehouse_id, source_type, source_id,
+        batch_no, item_id, source_type, source_id,
         quantity_original, quantity_remaining, unit_cost, received_date
-      ) VALUES (?, ?, ?, 'OPENING', 0, ?, ?, ?, '2026-09-01')
-    `).run(`INV-RECON-${Date.now()}-${seq++}`, itemId, warehouseId, originalQty, originalQty, unitCost);
+      ) VALUES (?, ?, 'OPENING', 0, ?, ?, ?, '2026-09-01')
+    `).run(`INV-RECON-${Date.now()}-${seq++}`, itemId, originalQty, originalQty, unitCost);
     const batchId = Number(batch.lastInsertRowid);
     db.prepare(`INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)`)
       .run(itemId, warehouseId, originalQty);

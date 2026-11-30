@@ -15,6 +15,7 @@ import request from 'supertest';
 import { beforeAll, describe, expect, it } from '@jest/globals';
 import app from '../app';
 import db from '../config/database';
+import { seedBatchBin } from './helpers/productionSchema';
 
 const TEST_PASSWORD = process.env.TEST_ADMIN_PASSWORD;
 if (!TEST_PASSWORD) {
@@ -49,12 +50,15 @@ function seedBatch(opts: {
   `).run(opts.itemCode, `Valuation ${opts.itemCode}`, opts.cost, opts.sellingPrice ?? opts.cost * 3);
   const itemId = item.lastInsertRowid as number;
   const r = db.prepare(`
-    INSERT INTO stock_batches (batch_no,item_id,warehouse_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date,expiry_date)
-    VALUES (?, ?, ?, 'PURCHASE', 1, ?, ?, ?, '2026-01-01', ?)
+    INSERT INTO stock_batches (batch_no,item_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date,expiry_date)
+    VALUES (?, ?, 'PURCHASE', 1, ?, ?, ?, '2026-01-01', ?)
   `).run(
-    `VAL-${opts.itemCode}`, itemId, opts.warehouseId,
+    `VAL-${opts.itemCode}`, itemId,
     opts.qty, opts.qty, opts.cost, opts.expiry ?? null
   );
+  // D31: the batch's warehouse lives on its bin, so the report cannot see it
+  // from the batch row alone.
+  seedBatchBin(db, Number(r.lastInsertRowid), opts.warehouseId, opts.qty);
   db.prepare(`
     INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical) VALUES (?, ?, ?)
     ON CONFLICT(item_id, warehouse_id) DO UPDATE SET quantity_physical = quantity_physical + excluded.quantity_physical

@@ -24,6 +24,11 @@ describe('explicit stock repair commands on fresh SQLite fixtures', () => {
         movement_type TEXT,quantity REAL,unit_cost REAL,batch_id INTEGER);
       CREATE TABLE stock_batches(id INTEGER PRIMARY KEY,batch_no TEXT,item_id INTEGER,warehouse_id INTEGER,
         source_type TEXT,source_id INTEGER,quantity_original REAL,quantity_remaining REAL,unit_cost REAL,received_date TEXT);
+      CREATE TABLE warehouses(id INTEGER PRIMARY KEY,warehouse_code TEXT,warehouse_name TEXT);
+      INSERT INTO warehouses VALUES(1,'WH-1','Main');
+      CREATE TABLE locations(id INTEGER PRIMARY KEY,warehouse_id INTEGER,location_code TEXT,location_name TEXT);
+      CREATE TABLE batch_stock_by_location(batch_id INTEGER,location_id INTEGER,quantity_physical REAL,
+        quantity_reserved REAL,quantity_available REAL,status_override TEXT);
       CREATE TABLE journal_entries(id INTEGER PRIMARY KEY,reference_type TEXT,reference_id INTEGER,entry_date TEXT,
         description TEXT,debit_account TEXT,credit_account TEXT,amount REAL,voided INTEGER);
       CREATE TABLE chart_of_accounts(id INTEGER PRIMARY KEY,code TEXT);

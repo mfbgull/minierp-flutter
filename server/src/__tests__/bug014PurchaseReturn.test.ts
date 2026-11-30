@@ -37,14 +37,15 @@ function binTotal(itemId: number, wh: number): number {
     `SELECT COALESCE(SUM(bsl.quantity_available), 0) AS q
      FROM batch_stock_by_location bsl
      JOIN stock_batches sb ON sb.id = bsl.batch_id
-     WHERE sb.item_id = ? AND sb.warehouse_id = ?`,
+     JOIN locations l ON l.id = bsl.location_id
+     WHERE sb.item_id = ? AND l.warehouse_id = ?`,
   ).get(itemId, wh) as { q: number };
   return Number(row.q);
 }
 
 function batchTotal(itemId: number, wh: number): number {
   const row = db.prepare(
-    'SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches WHERE item_id = ? AND warehouse_id = ?',
+    'SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)',
   ).get(itemId, wh) as { q: number };
   return Number(row.q);
 }

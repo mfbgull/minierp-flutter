@@ -1220,11 +1220,12 @@ voids with invariants A–J holding and zero per-bin drift. Full suite green in
 both flag states: **282/282 suites, 2261/2261 tests**.
 
 **D31 (2026-11-29).** Gull ruled that no install holds real stock, so the
-legacy columns go now. Migration 135 drops `stock_balances.quantity`; every
-reader and writer moved to `batch_stock_by_location` and the three mirror
-columns. Migration 136 drops `stock_batches.warehouse_id` and is the remaining
-half of Task 8.6. See `audit/DECISIONS.md` D31 and
-`audit/STOCK-SINGLE-SOURCE-PLAN.md`.
+legacy columns go now. Migration 135 dropped `stock_balances.quantity`;
+migration 136 dropped `stock_batches.warehouse_id`. Every reader and writer
+now uses `batch_stock_by_location` and the three mirror columns. A batch's
+warehouse comes from its bins. The dev database rebuilt clean: column gone,
+zero drift, zero `foreign_key_check` rows, no batch without a bin. See
+`audit/DECISIONS.md` D31 and `audit/STOCK-SINGLE-SOURCE-PLAN.md`.
 
 **Why the dev DB worked with the flag on.** Two different databases, neither
 exercising the defect. The live `database/erp.db` had **0** stock batches (so

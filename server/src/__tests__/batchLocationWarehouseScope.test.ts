@@ -58,10 +58,10 @@ function addBatch(itemId: number, warehouseId: number, qty: number, withLocation
   const batchNo = `SCOPE-B-${Date.now()}-${Math.floor(process.hrtime()[1])}`;
   const batchId = Number(
     db.prepare(
-      `INSERT INTO stock_batches (batch_no, item_id, warehouse_id, source_type, source_id,
+      `INSERT INTO stock_batches (batch_no, item_id, source_type, source_id,
                                   quantity_original, quantity_remaining, unit_cost, received_date)
-       VALUES (?, ?, ?, 'OPENING', 0, ?, ?, 10, '2026-01-01')`,
-    ).run(batchNo, itemId, warehouseId, qty, qty).lastInsertRowid,
+       VALUES (?, ?, 'OPENING', 0, ?, ?, 10, '2026-01-01')`,
+    ).run(batchNo, itemId, qty, qty).lastInsertRowid,
   );
   db.prepare(
     `INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)

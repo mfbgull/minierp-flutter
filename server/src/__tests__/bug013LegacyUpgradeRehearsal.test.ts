@@ -1,27 +1,23 @@
 /**
- * BUG-013 legacy-upgrade rehearsal.
+ * D31/136 upgrade rehearsal (formerly the BUG-013 legacy rehearsal).
  *
- * The unit specs prove migration 127 is correct on a fixture they build in the
- * SAME process. This one asks the deployment question instead: take a real
- * database that predates the batch-location model — batches with no location
- * rows and stock_balances mirrors stuck at 0 — upgrade it through migration 127
- * as a FILE, then run a month of operations through the public API and check
- * that nothing broke.
+ * Migration 127 backfilled bins from `stock_batches.warehouse_id`. It runs
+ * before 136 for every real install, so a database can no longer hold batches
+ * without a bin. That makes the old BUG-013 rehearsal impossible to replay on
+ * a current schema. This spec rehearses the step that is still ahead of every
+ * install: migration 136 drops the column.
  *
  * Two things this spec proves that the others do not:
- *   1. Row counts before and after the migration, on a database that already
- *      holds stock. The migration must fill exactly the missing rows and change
- *      nothing else.
+ *   1. On a database that already holds stock, migration 136 drops the column
+ *      and changes no batch row, bin row, warehouse row or quantity. The
+ *      rebuilt table keeps its CHECK constraints and its indexes.
  *   2. The four operation families (sale, return, transfer, void) all work on
  *      the upgraded copy, invariants A-J hold, and the per-bin drift check
  *      reports zero.
  *
- * HOW THE "LEGACY" COPY IS BUILT. Not by faking rows. The database is built by
- * the real server on a temp DATABASE_PATH, exercised with a purchase, then the
- * batch-location state is STRIPPED to the pre-migration shape: location rows
- * deleted and the stock_balances mirrors zeroed. That is exactly what an
- * install that ran with the flag off looks like, so the upgrade is exercised
- * against the real defect, not a stand-in for it.
+ * HOW THE COPY IS BUILT. Not by faking rows. The database is built by the real
+ * server on a temp DATABASE_PATH and exercised with real purchases. It is
+ * frozen to a file at the pre-136 shape, then 136 runs on that file.
  *
  * Runs on its own temp database, never the live one. Read-only on failure.
  */
@@ -94,33 +90,53 @@ function countFile(file: string): Counts {
   }
 }
 
-/**
- * Strip the batch-location state to the shape an install that ran with the flag
- * OFF would have. Location rows are removed; the stock_balances mirrors are
- * zeroed. This is the pre-migration state, produced by deleting the new write,
- * not by inventing legacy numbers.
- */
-function stripToLegacy(file: string): void {
+/** Run migration 136 as a file, exactly as a boot would, on a copy. */
+function runMigration136(file: string): void {
+  const sql = fs.readFileSync(
+    path.join(__dirname, '..', 'migrations', '136_drop_stock_batch_warehouse_column.sql'),
+    'utf8',
+  );
   const conn = new Database(file);
   try {
+    // The boot path runs ledgered migrations with FKs off (noTxn), so the
+    // DROP inside the rebuild does not trip the child FKs.
     conn.pragma('foreign_keys = OFF');
-    conn.exec('DELETE FROM batch_stock_by_location');
-    conn.exec('UPDATE stock_balances SET quantity_physical = 0, quantity_reserved = 0, quantity_available = 0');
+    conn.exec(sql);
     conn.pragma('foreign_keys = ON');
+    const bad = conn.pragma('foreign_key_check') as unknown[];
+    if (bad.length > 0) throw new Error(`foreign_key_check found ${bad.length} row(s)`);
   } finally {
     conn.close();
   }
 }
 
-/** Run migration 127 as a file, exactly as a boot would, on a copy. */
-function runMigration127(file: string): void {
-  const sql = fs.readFileSync(
-    path.join(__dirname, '..', 'migrations', '127_backfill_batch_stock_by_location.sql'),
-    'utf8',
-  );
+/**
+ * Put the pre-136 shape back on the frozen copy: the column plus one value per
+ * batch, taken from that batch's bin. The app that made this copy already ran
+ * 136, so this is the only honest way to reach the pre-136 shape from it.
+ */
+function restoreWarehouseColumn(file: string): void {
   const conn = new Database(file);
   try {
-    conn.exec(sql);
+    conn.exec('ALTER TABLE stock_batches ADD COLUMN warehouse_id INTEGER');
+    conn.exec(`
+      UPDATE stock_batches SET warehouse_id = (
+        SELECT l.warehouse_id FROM batch_stock_by_location bsl
+        JOIN locations l ON l.id = bsl.location_id
+        WHERE bsl.batch_id = stock_batches.id
+        ORDER BY bsl.quantity_physical DESC, bsl.id ASC LIMIT 1)
+    `);
+  } finally {
+    conn.close();
+  }
+}
+
+/** Column names of a table, read from a file. */
+function columns(file: string, table: string): string[] {
+  const conn = new Database(file, { readonly: true });
+  try {
+    return (conn.prepare(`SELECT name FROM pragma_table_info('${table}')`).all() as Array<{ name: string }>)
+      .map((c) => c.name);
   } finally {
     conn.close();
   }
@@ -133,7 +149,7 @@ function warehouses(): { a: number; b: number } {
 
 function batchTotal(itemId: number, wh: number): number {
   const row = db.prepare(
-    'SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches WHERE item_id = ? AND warehouse_id = ?',
+    'SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)',
   ).get(itemId, wh) as { q: number };
   return Number(row.q);
 }
@@ -143,7 +159,8 @@ function locationTotal(itemId: number, wh: number): number {
     `SELECT COALESCE(SUM(bsl.quantity_available), 0) AS q
      FROM batch_stock_by_location bsl
      JOIN stock_batches sb ON sb.id = bsl.batch_id
-     WHERE sb.item_id = ? AND sb.warehouse_id = ?`,
+     JOIN locations l ON l.id = bsl.location_id
+     WHERE sb.item_id = ? AND l.warehouse_id = ?`,
   ).get(itemId, wh) as { q: number };
   return Number(row.q);
 }
@@ -154,7 +171,7 @@ function balance(itemId: number, wh: number): number {
   return row ? Number(row.quantity) : 0;
 }
 
-describe('BUG-013: a legacy database upgrades through migration 127 and keeps working', () => {
+describe('D31/136: a populated database upgrades through migration 136 and keeps working', () => {
   /** The populated pre-migration copy, built once and reused by every case. */
   let before: Counts;
   let after: Counts;
@@ -170,15 +187,17 @@ describe('BUG-013: a legacy database upgrades through migration 127 and keeps wo
     await purchaseStock(seed, warehouseA, 25, 40, cookie, AS_OF);
     await purchaseStock(seed, warehouseB, 10, 40, cookie, AS_OF);
 
-    // Freeze that populated state to a file, then strip it to the legacy shape.
+    // Freeze that populated state to a file, then drop the legacy column.
+    // This is the shape a real install has at migration 135.
     legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bug013-legacy-'));
     legacyPath = path.join(legacyDir, 'erp.db');
     db.pragma('wal_checkpoint(TRUNCATE)');
     fs.copyFileSync(dbPath, legacyPath);
-    stripToLegacy(legacyPath);
 
+    restoreWarehouseColumn(legacyPath);
     before = countFile(legacyPath);
-    runMigration127(legacyPath);
+    expect(columns(legacyPath, 'stock_batches')).toContain('warehouse_id');
+    runMigration136(legacyPath);
     after = countFile(legacyPath);
 
     // Write the before/after table to a file as well as stdout. Jest's setup
@@ -203,41 +222,57 @@ describe('BUG-013: a legacy database upgrades through migration 127 and keeps wo
     if (legacyDir) fs.rmSync(legacyDir, { recursive: true, force: true });
   });
 
-  it('fills exactly the missing location rows and changes nothing else', () => {
-    // Before: batches exist, no location row carries them, the mirrors are 0.
+  it('drops the column and keeps every batch, row and quantity', () => {
+    // Before: the column is still there, and every batch has a bin.
     expect(before.batches).toBeGreaterThan(0);
-    expect(before.batchesWithoutLocation).toBe(before.batches);
-    expect(before.batchLocations).toBe(0);
-    expect(before.zeroBalances).toBe(before.stockBalances);
+    expect(before.batchesWithoutLocation).toBe(0);
 
-    // After: one location row per batch, and no batch is left uncovered.
+    // After: the column is gone; nothing else moved.
+    expect(columns(legacyPath, 'stock_batches')).not.toContain('warehouse_id');
     expect(after.batches).toBe(before.batches);
-    expect(after.batchesWithoutLocation).toBe(0);
-    expect(after.batchLocations).toBe(before.batches);
-
-    // No warehouse or balance row is created or removed by the backfill.
+    expect(after.batchLocations).toBe(before.batchLocations);
     expect(after.warehouses).toBe(before.warehouses);
     expect(after.stockBalances).toBe(before.stockBalances);
-
-    // The quantity the location rows carry equals the batch quantity it mirrors.
-    expect(after.locationQty).toBe(before.batchQty);
+    expect(after.batchQty).toBe(before.batchQty);
+    expect(after.locationQty).toBe(before.locationQty);
+    expect(after.locations).toBe(before.locations);
+    expect(after.defaultLocations).toBe(before.defaultLocations);
   });
 
-  it('seeds a DEFAULT location for any warehouse that lacks one', () => {
-    expect(after.defaultLocations).toBeGreaterThanOrEqual(before.defaultLocations);
-    expect(after.locations).toBeGreaterThanOrEqual(before.locations);
+  it('keeps the source_type CHECK and re-creates the indexes', () => {
+    // The rebuild re-creates the table; its CHECK constraints must survive.
+    const conn = new Database(legacyPath);
+    try {
+      const info = conn.prepare("SELECT sql FROM sqlite_master WHERE name = 'stock_batches'").get() as { sql: string };
+      expect(info.sql).toContain("CHECK");
+      expect(info.sql).not.toContain('warehouse_id');
+      const indexes = (conn.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'stock_batches' ORDER BY name",
+      ).all() as Array<{ name: string }>).map((r) => r.name);
+      for (const expected of [
+        'idx_stock_batches_batch_no',
+        'idx_stock_batches_expiry',
+        'idx_stock_batches_expiry_active',
+        'idx_stock_batches_item',
+        'idx_stock_batches_source',
+      ]) {
+        expect(indexes).toContain(expected);
+      }
+    } finally {
+      conn.close();
+    }
   });
 
-  it('is idempotent: a second run changes no count', () => {
-    runMigration127(legacyPath);
-    expect(countFile(legacyPath)).toEqual(after);
-  });
-
-  it('leaves the upgraded database observable at the layer that failed', () => {
-    // The pre-migration bug: batch_stock_by_location answered 0 for stock that
-    // stock_batches still held. After the migration the two agree.
+  it('leaves the bin layer as the only place the warehouse lives', () => {
     expect(after.locationQty).toBeGreaterThan(0);
-    expect(after.zeroBalances).toBeLessThan(before.zeroBalances);
+    expect(after.batchesWithoutLocation).toBe(0);
+    // Every remaining column of the batch table is a batch fact, not a place.
+    const cols = columns(legacyPath, 'stock_batches');
+    expect(cols).toEqual(expect.arrayContaining([
+      'batch_no', 'expiry_date', 'halted', 'id', 'item_id', 'quantity_original',
+      'quantity_remaining', 'received_date', 'source_id', 'source_type', 'unit_cost',
+    ]));
+    expect(cols).not.toContain('warehouse_id');
   });
 });
 

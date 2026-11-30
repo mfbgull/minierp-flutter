@@ -31,6 +31,32 @@ function generateBatchNo(sourceType: string, sourceId: number, year: number): st
   return `BATCH-${yearShort}-${prefix}-${String(sourceId).padStart(4, '0')}`;
 }
 
+/**
+ * D31: stock_batches has no warehouse column; a batch's home lives in its
+ * bins. Give every backfilled batch one DEFAULT bin in its warehouse, the
+ * same way the app's own add paths do, so the bins stay the single source.
+ */
+function seedDefaultBin(batchId: number, warehouseId: number, quantity: number): void {
+  let location = db.prepare(
+    "SELECT id FROM locations WHERE warehouse_id = ? AND location_code = 'DEFAULT' LIMIT 1"
+  ).get(warehouseId) as { id: number } | undefined;
+  if (!location) {
+    db.prepare(`
+      INSERT OR IGNORE INTO locations (warehouse_id, location_code, location_name)
+      SELECT id, 'DEFAULT', warehouse_name FROM warehouses WHERE id = ?
+    `).run(warehouseId);
+    location = db.prepare(
+      "SELECT id FROM locations WHERE warehouse_id = ? AND location_code = 'DEFAULT' LIMIT 1"
+    ).get(warehouseId) as { id: number } | undefined;
+  }
+  if (!location) throw new Error(`Warehouse ${warehouseId} has no DEFAULT location`);
+  db.prepare(`
+    INSERT OR IGNORE INTO batch_stock_by_location
+      (batch_id, location_id, quantity_physical, quantity_reserved, quantity_available)
+    VALUES (?, ?, ?, 0, ?)
+  `).run(batchId, location.id, quantity, quantity);
+}
+
 function backfillProductions(): void {
   console.log('\n=== Backfilling Productions ===');
   const productions = db.prepare(`
@@ -121,15 +147,16 @@ function backfillProductions(): void {
 
   // Insert all production batches
   for (const batch of batches) {
-    db.prepare(`
+    const inserted = db.prepare(`
       INSERT INTO stock_batches
-        (batch_no, item_id, warehouse_id, source_type, source_id,
+        (batch_no, item_id, source_type, source_id,
          quantity_original, quantity_remaining, unit_cost, received_date)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      batch.batch_no, batch.item_id, batch.warehouse_id, batch.source_type, batch.source_id,
+      batch.batch_no, batch.item_id, batch.source_type, batch.source_id,
       batch.quantity_original, batch.quantity_remaining, batch.unit_cost, batch.received_date
     );
+    seedDefaultBin(Number(inserted.lastInsertRowid), batch.warehouse_id, batch.quantity_remaining);
 
     // Link to stock_movements for this production output
     const movement = db.prepare(`
@@ -178,15 +205,16 @@ function backfillPurchases(): void {
 
     const batchNo = generateBatchNo('PURCHASE', purch.id, year);
 
-    db.prepare(`
+    const inserted = db.prepare(`
       INSERT INTO stock_batches
-        (batch_no, item_id, warehouse_id, source_type, source_id,
+        (batch_no, item_id, source_type, source_id,
          quantity_original, quantity_remaining, unit_cost, received_date)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      batchNo, purch.item_id, purch.warehouse_id, 'PURCHASE', purch.id,
+      batchNo, purch.item_id, 'PURCHASE', purch.id,
       purch.quantity, purch.quantity, purch.unit_cost, purch.purchase_date
     );
+    seedDefaultBin(Number(inserted.lastInsertRowid), purch.warehouse_id, purch.quantity);
 
     // Update purchase record
     db.prepare('UPDATE purchases SET batch_no = ? WHERE id = ?').run(batchNo, purch.id);

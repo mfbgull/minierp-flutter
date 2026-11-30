@@ -506,8 +506,11 @@ function preReceiptFallbackWithLocations(
   const asOfRows = selectLocationBatches(db, itemId, warehouseId, saleDate, useFEFO);
   if (asOfRows.length > 0) return null;
   const firstReceiptDate = (db.prepare(`
-    SELECT MIN(received_date) AS d FROM stock_batches
-    WHERE item_id = ? AND warehouse_id = ? AND quantity_remaining > 0
+    SELECT MIN(received_date) AS d FROM stock_batches sb
+    WHERE sb.item_id = ? AND sb.quantity_remaining > 0
+      AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl
+                  JOIN locations l ON l.id = bsl.location_id
+                  WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)
   `).get(itemId, warehouseId) as { d: string | null }).d;
   return {
     consumption: consumeBatchesByLocation(db, itemId, warehouseId, withLocations, roundedQty, warnings),
@@ -551,14 +554,13 @@ class StockMovementModel {
           const unitCost = data.unit_cost || 0;
           const batchResult = db.prepare(`
             INSERT INTO stock_batches (
-              batch_no, item_id, warehouse_id, source_type,
+              batch_no, item_id, source_type,
               source_id, quantity_original, quantity_remaining,
               unit_cost, received_date
-            ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, 0, ?, ?, ?, ?)
           `).run(
             batchNo,
             data.item_id,
-            data.warehouse_id,
             sourceType,
             qty,
             qty,
@@ -1338,8 +1340,6 @@ class StockMovementModel {
       throw new Error(`consumeFromOldestBatches: quantity must be positive, got ${roundedQty}`);
     }
 
-    const featureOn = isFeatureEnabled(db, 'feature_batch_locations');
-
     const availableQty = resolveAvailableQuantity(db, itemId, warehouseId);
     assertAvailable(db, itemId, roundedQty, availableQty);
 
@@ -1518,21 +1518,27 @@ class StockMovementModel {
     // and later receipts must cover the quantity.
     const expiryFilter = useFEFO ? 'AND (expiry_date IS NULL OR expiry_date >= @sale)' : '';
     const asOfQty = db.prepare(`
-      SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches
-      WHERE item_id = ? AND warehouse_id = ? AND quantity_remaining > 0
-        AND received_date <= @sale
-        AND (halted = 0 OR halted IS NULL)
+      SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches sb
+      WHERE sb.item_id = ? AND sb.quantity_remaining > 0
+        AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl
+                    JOIN locations l ON l.id = bsl.location_id
+                    WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)
+        AND sb.received_date <= @sale
+        AND (sb.halted = 0 OR sb.halted IS NULL)
         ${expiryFilter}
     `).get(itemId, warehouseId, { sale: saleDate }) as { q: number };
     if (Number(asOfQty.q) > 0) return null;
 
     const batches = db.prepare(`
-      SELECT id, quantity_remaining, unit_cost, received_date
-      FROM stock_batches
-      WHERE item_id = ? AND warehouse_id = ? AND quantity_remaining > 0
-        AND (halted = 0 OR halted IS NULL)
+      SELECT sb.id, sb.quantity_remaining, sb.unit_cost, sb.received_date
+      FROM stock_batches sb
+      WHERE sb.item_id = ? AND sb.quantity_remaining > 0
+        AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl
+                    JOIN locations l ON l.id = bsl.location_id
+                    WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)
+        AND (sb.halted = 0 OR sb.halted IS NULL)
         ${expiryFilter}
-      ORDER BY received_date ASC, id ASC
+      ORDER BY sb.received_date ASC, sb.id ASC
     `).all(itemId, warehouseId, { sale: saleDate }) as Array<LegacyBatchRow & { received_date: string }>;
     const covered = roundQty(batches.reduce((s, b) => s + Number(b.quantity_remaining), 0));
     if (batches.length === 0 || qtyLessThan(covered, roundedQty)) return null;
@@ -1609,11 +1615,11 @@ class StockMovementModel {
       const today = new Date().toISOString().split('T')[0];
       const mirrorBatch = db.prepare(`
         INSERT INTO stock_batches (
-          batch_no, item_id, warehouse_id, source_type,
+          batch_no, item_id, source_type,
           source_id, quantity_original, quantity_remaining,
           unit_cost, received_date
-        ) VALUES (?, ?, ?, 'TRANSFER', ?, ?, ?, ?, ?)
-      `).run(batchNo, data.item_id, data.to_warehouse_id, out.id, qty, qty, avgCost, today);
+        ) VALUES (?, ?, 'TRANSFER', ?, ?, ?, ?, ?)
+      `).run(batchNo, data.item_id, out.id, qty, qty, avgCost, today);
       const mirrorBatchId = mirrorBatch.lastInsertRowid as number;
 
       recordBatchSources(db, mirrorBatchId, consumption);
@@ -1639,6 +1645,23 @@ class StockMovementModel {
     });
 
     return run();
+  }
+
+  /**
+   * D31: a batch row no longer stores its warehouse. The bins answer instead:
+   * the warehouse holding the most physical units is the batch's home.
+   * A batch with no units has no location and cannot start a movement.
+   */
+  static batchWarehouseId(batchId: number, db: Database.Database): number | null {
+    const row = db.prepare(`
+      SELECT l.warehouse_id AS warehouse_id
+      FROM batch_stock_by_location bsl
+      JOIN locations l ON l.id = bsl.location_id
+      WHERE bsl.batch_id = ? AND bsl.quantity_physical > 0
+      ORDER BY bsl.quantity_physical DESC, bsl.id ASC
+      LIMIT 1
+    `).get(batchId) as { warehouse_id: number } | undefined;
+    return row ? row.warehouse_id : null;
   }
 
   /**
@@ -1677,11 +1700,11 @@ class StockMovementModel {
 
     const run = db.transaction(() => {
       const batch = db.prepare(`
-        SELECT id, batch_no, item_id, warehouse_id, quantity_remaining,
+        SELECT id, batch_no, item_id, quantity_remaining,
                unit_cost, expiry_date
         FROM stock_batches WHERE id = ?
       `).get(data.batchId) as {
-        id: number; batch_no: string; item_id: number; warehouse_id: number;
+        id: number; batch_no: string; item_id: number;
         quantity_remaining: number; unit_cost: number | null; expiry_date: string | null;
       } | undefined;
 
@@ -1690,17 +1713,24 @@ class StockMovementModel {
       if (!Number.isFinite(qty) || qty <= 0) {
         throw new Error(`Batch ${batch.batch_no} has no remaining quantity to transfer`);
       }
-      if (batch.warehouse_id === data.toWarehouseId) {
-        throw new Error(`Batch ${batch.batch_no} is already at the destination warehouse`);
-      }
-
-      // Idempotency: never re-transfer a batch that already moved.
+      // Idempotency: never re-transfer a batch that already moved. Runs
+      // before the warehouse lookup, because a moved batch has zeroed bins.
       const already = db.prepare(`
         SELECT 1 FROM stock_movements
         WHERE batch_id = ? AND movement_type = 'EXPIRY_TRANSFER' LIMIT 1
       `).get(batch.id);
       if (already) {
         throw new Error(`Batch ${batch.batch_no} already has an EXPIRY_TRANSFER movement`);
+      }
+
+      const sourceWarehouseId = this.batchWarehouseId(batch.id, db);
+      if (sourceWarehouseId === null) {
+        // A consumed batch keeps a zeroed bin, so a null here means the batch
+        // has no bin at all — a data defect, not a transfer condition.
+        throw new Error(`Batch ${batch.batch_no} has no stock in any location`);
+      }
+      if (sourceWarehouseId === data.toWarehouseId) {
+        throw new Error(`Batch ${batch.batch_no} is already at the destination warehouse`);
       }
 
       const systemRemark = userId === null ? ' source=SYSTEM' : '';
@@ -1718,7 +1748,7 @@ class StockMovementModel {
       // 2. OUT leg (negative) at the source warehouse.
       const out = this.recordMovement({
         item_id: batch.item_id,
-        warehouse_id: batch.warehouse_id,
+        warehouse_id: sourceWarehouseId,
         movement_type: 'EXPIRY_TRANSFER',
         quantity: -qty,
         unit_cost: batch.unit_cost ?? undefined,
@@ -1739,12 +1769,12 @@ class StockMovementModel {
       const mirrorBatchNo = `BATCH-${new Date().getFullYear() % 100}-EXP-${nextNo.toString().padStart(4, '0')}`;
       const mirrorBatch = db.prepare(`
         INSERT INTO stock_batches (
-          batch_no, item_id, warehouse_id, source_type,
+          batch_no, item_id, source_type,
           source_id, quantity_original, quantity_remaining,
           unit_cost, received_date, expiry_date
-        ) VALUES (?, ?, ?, 'TRANSFER', ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, 'TRANSFER', ?, ?, ?, ?, ?, ?)
       `).run(
-        mirrorBatchNo, batch.item_id, data.toWarehouseId, out.id,
+        mirrorBatchNo, batch.item_id, out.id,
         qty, qty, batch.unit_cost, today, batch.expiry_date
       );
       const mirrorBatchId = mirrorBatch.lastInsertRowid as number;
@@ -1787,11 +1817,11 @@ class StockMovementModel {
 
     const run = db.transaction(() => {
       const batch = db.prepare(`
-        SELECT id, batch_no, item_id, warehouse_id, quantity_remaining,
+        SELECT id, batch_no, item_id, quantity_remaining,
                unit_cost, expiry_date
         FROM stock_batches WHERE id = ?
       `).get(data.batchId) as {
-        id: number; batch_no: string; item_id: number; warehouse_id: number;
+        id: number; batch_no: string; item_id: number;
         quantity_remaining: number; unit_cost: number | null; expiry_date: string | null;
       } | undefined;
 
@@ -1800,16 +1830,23 @@ class StockMovementModel {
       if (!Number.isFinite(qty) || qty <= 0) {
         throw new Error(`Batch ${batch.batch_no} has no remaining quantity to transfer`);
       }
-      if (batch.warehouse_id === data.toWarehouseId) {
-        throw new Error(`Batch ${batch.batch_no} is already at the destination warehouse`);
-      }
-
+      // Idempotency before the warehouse lookup (a moved batch has zeroed bins).
       const already = db.prepare(`
         SELECT 1 FROM stock_movements
         WHERE batch_id = ? AND movement_type = 'DAMAGE_TRANSFER' LIMIT 1
       `).get(batch.id);
       if (already) {
         throw new Error(`Batch ${batch.batch_no} already has a DAMAGE_TRANSFER movement`);
+      }
+
+      const sourceWarehouseId = this.batchWarehouseId(batch.id, db);
+      if (sourceWarehouseId === null) {
+        // A consumed batch keeps a zeroed bin, so a null here means the batch
+        // has no bin at all — a data defect, not a transfer condition.
+        throw new Error(`Batch ${batch.batch_no} has no stock in any location`);
+      }
+      if (sourceWarehouseId === data.toWarehouseId) {
+        throw new Error(`Batch ${batch.batch_no} is already at the destination warehouse`);
       }
 
       const systemRemark = userId === null ? ' source=SYSTEM' : '';
@@ -1824,7 +1861,7 @@ class StockMovementModel {
 
       const out = this.recordMovement({
         item_id: batch.item_id,
-        warehouse_id: batch.warehouse_id,
+        warehouse_id: sourceWarehouseId,
         movement_type: 'DAMAGE_TRANSFER',
         quantity: -qty,
         unit_cost: batch.unit_cost ?? undefined,
@@ -1842,12 +1879,12 @@ class StockMovementModel {
       const mirrorBatchNo = `BATCH-${new Date().getFullYear() % 100}-DAM-${nextNo.toString().padStart(4, '0')}`;
       const mirrorBatch = db.prepare(`
         INSERT INTO stock_batches (
-          batch_no, item_id, warehouse_id, source_type,
+          batch_no, item_id, source_type,
           source_id, quantity_original, quantity_remaining,
           unit_cost, received_date, expiry_date
-        ) VALUES (?, ?, ?, 'TRANSFER', ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, 'TRANSFER', ?, ?, ?, ?, ?, ?)
       `).run(
-        mirrorBatchNo, batch.item_id, data.toWarehouseId, out.id,
+        mirrorBatchNo, batch.item_id, out.id,
         qty, qty, batch.unit_cost, today, batch.expiry_date
       );
       const mirrorBatchId = mirrorBatch.lastInsertRowid as number;
@@ -1917,11 +1954,11 @@ class StockMovementModel {
 
     const run = db.transaction(() => {
       const batch = db.prepare(`
-        SELECT id, batch_no, item_id, warehouse_id, quantity_remaining,
+        SELECT id, batch_no, item_id, quantity_remaining,
                unit_cost, expiry_date
         FROM stock_batches WHERE id = ?
       `).get(args.batchId) as {
-        id: number; batch_no: string; item_id: number; warehouse_id: number;
+        id: number; batch_no: string; item_id: number;
         quantity_remaining: number; unit_cost: number | null; expiry_date: string | null;
       } | undefined;
 
@@ -1930,12 +1967,28 @@ class StockMovementModel {
         throw new Error(`Batch ${batch.batch_no} is not expired (expiry ${batch.expiry_date ?? 'none'})`);
       }
 
+      // Idempotency first: a written-off batch has zero physical stock in
+      // every bin, so the warehouse lookup below would report "no stock in any
+      // location" instead of the real reason the retry must fail.
+      if (db.prepare(`
+        SELECT 1 FROM stock_movements
+        WHERE movement_type = 'WRITE_OFF' AND batch_id = ? LIMIT 1
+      `).get(batch.id)) {
+        throw new Error(`Batch ${batch.batch_no} is already written off`);
+      }
+
       // 1. Auto-transfer to the disposition warehouse when the batch is
       //    still elsewhere (EXPIRY_TRANSFER for expired, DAMAGE_TRANSFER
       //    for damaged — each keeps its own movement-type audit trail).
       let targetBatchId = batch.id;
       let transferred = false;
-      if (batch.warehouse_id !== args.targetWarehouseId) {
+      const sourceWarehouseId = this.batchWarehouseId(batch.id, db);
+      if (sourceWarehouseId === null) {
+        // A consumed batch keeps a zeroed bin, so this means the batch has no
+        // bin at all — a data defect, not a transfer condition.
+        throw new Error(`Batch ${batch.batch_no} has no stock in any location`);
+      }
+      if (sourceWarehouseId !== args.targetWarehouseId) {
         const transfer = args.disposition === 'damaged'
           ? this.recordDamageTransfer(
               { batchId: batch.id, toWarehouseId: args.targetWarehouseId },
@@ -1951,13 +2004,12 @@ class StockMovementModel {
         transferred = true;
       }
 
-      // Idempotency: either the source or the mirrored batch already
-      // carrying a WRITE_OFF movement blocks a re-write-off.
-      const alreadyOff = db.prepare(`
+      // After an auto-transfer the mirrored batch is the one carrying the
+      // stock, so it needs the same check. The source was already checked.
+      if (transferred && db.prepare(`
         SELECT 1 FROM stock_movements
-        WHERE movement_type = 'WRITE_OFF' AND batch_id IN (?, ?) LIMIT 1
-      `).get(batch.id, targetBatchId);
-      if (alreadyOff) {
+        WHERE movement_type = 'WRITE_OFF' AND batch_id = ? LIMIT 1
+      `).get(targetBatchId)) {
         throw new Error(`Batch ${batch.batch_no} is already written off`);
       }
 

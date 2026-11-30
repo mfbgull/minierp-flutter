@@ -17,6 +17,7 @@ function createFixture(): Database.Database {
     'init.sql',
     'add-purchases-table.sql',
     'add-batch-costing.sql', // creates stock_batches
+    'add-batch-location-model.sql', // D31: bins and locations (query plan needs them)
     'add-stock-adjustment-financial.sql',
     'add-production-tables.sql',
     'add-item-expiry-tracking.sql', // adds expiry_date / halted columns
@@ -157,12 +158,15 @@ describe('add-expired-stock migration', () => {
 
     const plan = db.prepare(`
       EXPLAIN QUERY PLAN
-      SELECT sb.id, sb.item_id, sb.warehouse_id, sb.batch_no,
+      SELECT sb.id, sb.item_id, sb.batch_no,
              sb.quantity_remaining, sb.unit_cost, sb.expiry_date
       FROM stock_batches sb
       WHERE sb.expiry_date < date('now')
         AND sb.quantity_remaining > 0
-        AND sb.warehouse_id <> ${expiredId}
+        AND NOT EXISTS (
+          SELECT 1 FROM batch_stock_by_location bsl
+          JOIN locations l ON l.id = bsl.location_id
+          WHERE bsl.batch_id = sb.id AND l.warehouse_id = ${expiredId})
         AND NOT EXISTS (
           SELECT 1 FROM stock_movements sm
           WHERE sm.batch_id = sb.id AND sm.movement_type = 'EXPIRY_TRANSFER')

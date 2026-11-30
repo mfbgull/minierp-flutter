@@ -321,11 +321,11 @@ function restoreConsumption(
       // Legacy NULL-batch consumption — recreate a cost-faithful batch.
       const inserted = db.prepare(`
         INSERT INTO stock_batches (
-          batch_no, item_id, warehouse_id, source_type, source_id,
+          batch_no, item_id, source_type, source_id,
           quantity_original, quantity_remaining, unit_cost, received_date
-        ) VALUES (?, ?, ?, 'ADJUSTMENT', ?, ?, ?, ?, date('now'))
+        ) VALUES (?, ?, 'ADJUSTMENT', ?, ?, ?, ?, date('now'))
       `).run(
-        nextAdjBatchNo(db), lot.item_id, lot.warehouse_id, withdrawalNo,
+        nextAdjBatchNo(db), lot.item_id, withdrawalNo,
         qty, qty, cost
       );
       batchId = inserted.lastInsertRowid as number;

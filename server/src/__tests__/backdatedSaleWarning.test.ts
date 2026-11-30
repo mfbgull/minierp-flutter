@@ -175,7 +175,12 @@ describe('ACCT-006 — sale dated before the first purchase receipt', () => {
     }, cookie);
     // The earlier receipt must sit in an earlier FIFO layer.
     db.prepare(`UPDATE stock_batches SET received_date = '2026-09-01'
-                WHERE item_id = ? AND warehouse_id = ? AND received_date > '2026-09-01' AND quantity_remaining = 2`)
+                WHERE id IN (SELECT sb.id FROM stock_batches sb
+                             WHERE sb.item_id = ?
+                               AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl
+                                           JOIN locations l ON l.id = bsl.location_id
+                                           WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?))
+                  AND received_date > '2026-09-01' AND quantity_remaining = 2`)
       .run(itemId, warehouseId);
 
     const res = await postInvoice({

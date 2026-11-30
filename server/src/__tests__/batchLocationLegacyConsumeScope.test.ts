@@ -52,7 +52,7 @@ function warehouses(): { a: number; b: number } {
 /** Master batch total: the flag-OFF source of truth. */
 function batchTotal(itemId: number, wh: number): number {
   const row = db.prepare(
-    'SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches WHERE item_id = ? AND warehouse_id = ?',
+    'SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)',
   ).get(itemId, wh) as { q: number };
   return Number(row.q);
 }
@@ -86,7 +86,7 @@ function physicalTotal(itemId: number, wh: number): number {
 /** The batch that holds this item in this warehouse (the only one). */
 function batchIdOf(itemId: number, wh: number): number {
   const row = db.prepare(
-    'SELECT id FROM stock_batches WHERE item_id = ? AND warehouse_id = ? ORDER BY id ASC LIMIT 1',
+    'SELECT id FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?) ORDER BY id ASC LIMIT 1',
   ).get(itemId, wh) as { id: number } | undefined;
   expect(row?.id).toBeTruthy();
   return row!.id;

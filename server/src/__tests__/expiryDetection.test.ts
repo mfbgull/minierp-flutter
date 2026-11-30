@@ -11,7 +11,7 @@
  */
 import Database from 'better-sqlite3';
 import { runExpiryDetection } from '../boot/expiryDetection';
-import { createFixtureDb, cleanupFixtureDbs } from './helpers/productionSchema';
+import { createFixtureDb, cleanupFixtureDbs, seedBatchBin } from './helpers/productionSchema';
 
 afterAll(() => cleanupFixtureDbs());
 
@@ -41,10 +41,12 @@ function seedBatch(
 ): number {
   const wh = opts.warehouseId ?? (db.prepare(`SELECT id FROM warehouses WHERE warehouse_code = 'WH-001'`).get() as { id: number }).id;
   const r = db.prepare(`
-    INSERT INTO stock_batches (batch_no,item_id,warehouse_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date,expiry_date)
-    VALUES (?,1,?,'PURCHASE',1,?,?,5,'2026-01-01',?)
-  `).run(batchNo, wh, opts.qty, opts.qty, opts.expiry);
+    INSERT INTO stock_batches (batch_no,item_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date,expiry_date)
+    VALUES (?,1,'PURCHASE',1,?,?,5,'2026-01-01',?)
+  `).run(batchNo, opts.qty, opts.qty, opts.expiry);
   const batchId = r.lastInsertRowid as number;
+  // D31: the batch's warehouse lives on its bin.
+  seedBatchBin(db, batchId, wh, opts.qty);
   // Item-level balance is UNIQUE(item_id, warehouse_id) — accumulate.
   db.prepare(`
     INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical) VALUES (1,?,?)
@@ -72,7 +74,13 @@ describe('expiryDetection boot task', () => {
       expect(src.quantity_remaining).toBe(0);
     }
     const mirrors = db.prepare(
-      `SELECT COUNT(*) AS n FROM stock_batches WHERE warehouse_id = ? AND source_type = 'TRANSFER'`
+      `SELECT COUNT(*) AS n FROM stock_batches sb
+       WHERE sb.source_type = 'TRANSFER'
+         AND EXISTS (
+           SELECT 1 FROM batch_stock_by_location bsl
+           JOIN locations l ON l.id = bsl.location_id
+           WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?
+         )`
     ).get(expiredWhId) as { n: number };
     expect(mirrors.n).toBe(2);
 
@@ -139,8 +147,8 @@ describe('expiryDetection boot task', () => {
     // (FK enforcement inside recordExpiryTransfer will fail for it).
     db.pragma('foreign_keys = OFF');
     const bad = db.prepare(`
-      INSERT INTO stock_batches (batch_no,item_id,warehouse_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date,expiry_date)
-      VALUES ('BOOT-BAD', 99999, 1, 'PURCHASE', 1, 3, 3, 5, '2026-01-01', '2026-08-01')
+      INSERT INTO stock_batches (batch_no,item_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date,expiry_date)
+      VALUES ('BOOT-BAD', 99999, 'PURCHASE', 1, 3, 3, 5, '2026-01-01', '2026-08-01')
     `).run();
     db.pragma('foreign_keys = ON');
 
@@ -170,7 +178,11 @@ describe('expiryDetection boot task', () => {
 
     // Still sitting in its original warehouse, untouched.
     const row = db.prepare(
-      `SELECT quantity_remaining, warehouse_id FROM stock_batches WHERE batch_no = 'BOOT-NOEXP'`
+      `SELECT sb.quantity_remaining, l.warehouse_id
+       FROM stock_batches sb
+       JOIN batch_stock_by_location bsl ON bsl.batch_id = sb.id
+       JOIN locations l ON l.id = bsl.location_id
+       WHERE sb.batch_no = 'BOOT-NOEXP'`
     ).get() as { quantity_remaining: number; warehouse_id: number };
     expect(row.quantity_remaining).toBe(4);
     expect(row.warehouse_id).toBe(1); // WH-001, not EXPIRED

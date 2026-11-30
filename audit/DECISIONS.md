@@ -2423,7 +2423,15 @@ holds dummy or test data, and `database/erp.db` is disposable. The earlier
 4. Add forward migration `135_drop_legacy_stock_columns.sql` for
    `stock_balances.quantity`. Migration 136 removes
    `stock_batches.warehouse_id` in the same way, after its readers move.
+   **Landed:** 135 and 136 both shipped and registered. Every reader and
+   writer now uses the bin rows or, for a batch, the warehouse of its
+   largest bin. `runBackfillBatchLocations` is deleted.
 5. Rebuild the dev database and run the full server suite in both flag modes.
+
+**Still open under D31.** The flag seed in `add-batch-location-model.sql`
+stays `'0'`. That file is frozen by its ledgered checksum. Flipping the
+default would turn stock reservations on for every new database, which is a
+product call. Stock reads no longer consult the flag.
 
 **Constraints.** Migration 127 keeps its name and checksum. No migration is
 renamed. No column is dropped before steps 1 to 3 are green.

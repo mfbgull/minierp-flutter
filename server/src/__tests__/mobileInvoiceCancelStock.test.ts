@@ -28,7 +28,7 @@ import {
   glTotalsFor, customerLedgerNet,
 } from './helpers/invoiceReturnSpec';
 import { runBackfillMobileInvoiceStockReference } from '../migrations/backfillMobileInvoiceStockReference';
-import { createFixtureDb, cleanupFixtureDbs } from './helpers/productionSchema';
+import { createFixtureDb, cleanupFixtureDbs, seedBatchBin } from './helpers/productionSchema';
 
 // ── shared fixtures ────────────────────────────────────────────────────
 describe('TASK 17: mobile invoice cancellation restores stock', () => {
@@ -229,9 +229,11 @@ describe('TASK 17 backfill: re-keys legacy mobile movements and restores cancell
                             (8, 'INV-0926-00008', 1, '2026-09-09', '2026-09-09', 'Unpaid',   600, 0, 600, 1)`).run();
     fixture.prepare(`INSERT INTO invoice_items (invoice_id, item_id, quantity, unit_price, amount)
                      VALUES (7, 1, 10, 50, 500), (8, 1, 12, 50, 600)`).run();
-    fixture.prepare(`INSERT INTO stock_batches (batch_no, item_id, warehouse_id, source_type, source_id,
+    const b1 = fixture.prepare(`INSERT INTO stock_batches (batch_no, item_id, source_type, source_id,
                                                  quantity_original, quantity_remaining, unit_cost, received_date)
-                     VALUES ('B1', 1, 1, 'PURCHASE', 1, 100, 90, 50, '2026-09-01')`).run(); // 10 consumed by invoice 7
+                     VALUES ('B1', 1, 'PURCHASE', 1, 100, 90, 50, '2026-09-01')`).run(); // 10 consumed by invoice 7
+    // D31: the batch's warehouse lives on its bin.
+    seedBatchBin(fixture, Number(b1.lastInsertRowid), 1, 90);
     fixture.prepare(`INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (1, 1, 90)`).run();
     // Mobile path: StockMovementModel.recordBatchMovement prefixes the
     // remarks with the batch-consumption line and links batch_id — the sale
@@ -336,9 +338,10 @@ describe('TASK 17 backfill: re-keys legacy mobile movements and restores cancell
                      VALUES (9, 'INV-0926-00009', 1, '2026-09-08', '2026-09-08', 'Unpaid', 500, 0, 500, 1)`).run();
     fixture.prepare(`INSERT INTO invoice_items (invoice_id, item_id, quantity, unit_price, amount)
                      VALUES (9, 1, 10, 50, 500)`).run();
-    fixture.prepare(`INSERT INTO stock_batches (batch_no, item_id, warehouse_id, source_type, source_id,
+    const b2 = fixture.prepare(`INSERT INTO stock_batches (batch_no, item_id, source_type, source_id,
                                                  quantity_original, quantity_remaining, unit_cost, received_date)
-                     VALUES ('B2', 1, 1, 'PURCHASE', 1, 100, 90, 50, '2026-09-01')`).run();
+                     VALUES ('B2', 1, 'PURCHASE', 1, 100, 90, 50, '2026-09-01')`).run();
+    seedBatchBin(fixture, Number(b2.lastInsertRowid), 1, 90);
     fixture.prepare(`INSERT INTO stock_movements (movement_no, item_id, warehouse_id, movement_type, quantity,
                                                    unit_cost, reference_doctype, reference_docno, remarks,
                                                    movement_date, created_by)

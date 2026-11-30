@@ -44,8 +44,8 @@ function seedStock(db: Database.Database, qty: number, cost = 10): number {
   `).run(qty, cost, qty * cost);
   const purchaseId = pur.lastInsertRowid as number;
   const b = db.prepare(`
-    INSERT INTO stock_batches (batch_no,item_id,warehouse_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date)
-    VALUES ('B1',1,1,'PURCHASE',?,?,?,?,'2026-07-01')
+    INSERT INTO stock_batches (batch_no,item_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date)
+    VALUES ('B1',1,'PURCHASE',?,?,?,?,'2026-07-01')
   `).run(purchaseId, qty, qty, cost);
   const batchId = b.lastInsertRowid as number;
   const locId = (db.prepare(`SELECT id FROM locations WHERE warehouse_id=1 AND location_code='DEFAULT'`).get() as { id: number }).id;

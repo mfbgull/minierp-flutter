@@ -311,21 +311,19 @@ describe('deployment rehearsal: one month of operations', () => {
  * is flipped to `feature_batch_locations = 1`.
  *
  * The first rehearsal starts from an empty database with the flag already in
- * its shipped state, so it can never catch the flam-amnesia defect: there were
+ * its shipped state, so it can never catch the flag-amnesia defect: there were
  * no pre-existing batches to lose. This one models the real upgrade — batches
- * bought by an older build, then the flag turned on — and proves a sale still
- * works for the real quantity.
+ * bought while the flag was off, then the flag turned on — and proves a sale
+ * still works for the real quantity.
  *
- * The legacy shape is produced the honest way: buy with the flag OFF, then
- * strip the flag-only mirrors (drop the location rows, zero
- * stock_balances.quantity_available) so the database looks exactly like one an
- * older build left behind. The backfill migration then has to repair it.
+ * D31 note: migration 136 drops `stock_batches.warehouse_id`, so a database
+ * can no longer hold batches with no bin. Migration 127 runs before 136 and
+ * backfills every legacy batch. From then on both sources move together in
+ * both flag states. The self-contained legacy-shape rehearsal lives in
+ * `bug013LegacyUpgradeRehearsal.test.ts`.
  */
-describe('deployment rehearsal: a legacy database arrives with batches, then the flag is turned on', () => {
+describe('deployment rehearsal: an existing database with batches is flipped to the flag on', () => {
   const LEGACY_ITEM = 'Rehearsal Legacy Batch Item';
-  const runMigration127 = (): void => {
-    db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', '127_backfill_batch_stock_by_location.sql'), 'utf8'));
-  };
 
   it('keeps the stock sellable after the flag flip, for the right quantity', async () => {
     const cookie = await getAuthCookie();
@@ -333,28 +331,26 @@ describe('deployment rehearsal: a legacy database arrives with batches, then the
     const item = await createItem(LEGACY_ITEM, cookie);
     const wh = firstWarehouseId();
 
-    // ── The legacy shape: stock bought while the flag was off ──────────
+    // ── Stock bought while the flag was off ────────────────────────────
     setFeatureEnabled(db, 'feature_batch_locations', false);
     await purchaseStock(item, wh, 60, 90, cookie, '2026-09-03');
     await purchaseStock(item, wh, 40, 95, cookie, '2026-09-09');
 
-    // Drop everything the flag-only maintenance would have written, so the
-    // database matches one that never ran it.
-    db.prepare(`
-      DELETE FROM batch_stock_by_location
-      WHERE batch_id IN (SELECT id FROM stock_batches WHERE item_id = ?)
-    `).run(item);
-    db.prepare(
-      'UPDATE stock_balances SET quantity_available = 0, quantity_physical = 0 WHERE item_id = ? AND warehouse_id = ?',
-    ).run(item, wh);
+    // D31: every purchase writes a bin, whatever the flag says. A batch
+    // without a bin cannot exist after migration 136.
+    const noBin = db.prepare(`
+      SELECT COUNT(*) AS c FROM stock_batches sb
+      WHERE sb.item_id = ?
+        AND NOT EXISTS (SELECT 1 FROM batch_stock_by_location bsl WHERE bsl.batch_id = sb.id)
+    `).get(item) as { c: number };
+    expect(noBin.c).toBe(0);
     const legacyBatches = db.prepare(
       'SELECT COUNT(*) AS c FROM stock_batches WHERE item_id = ? AND quantity_remaining > 0',
     ).get(item) as { c: number };
     expect(legacyBatches.c).toBe(2);
-    expect(batchLocationDriftImbalances(db)).toEqual([]); // flag is off: not judged
+    expect(batchLocationDriftImbalances(db)).toEqual([]);
 
-    // ── The upgrade: run the backfill, then flip the flag ──────────────
-    runMigration127();
+    // ── The upgrade: flip the flag ─────────────────────────────────────
     setFeatureEnabled(db, 'feature_batch_locations', true);
 
     // The two sources must agree the moment the flag comes on. Before the

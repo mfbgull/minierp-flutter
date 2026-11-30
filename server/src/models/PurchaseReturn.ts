@@ -330,10 +330,13 @@ function drawFromSourceBatches(
     sourceType === 'PURCHASE'
       ? (
           db.prepare(`
-            SELECT id FROM stock_batches
-            WHERE source_type = 'PURCHASE' AND source_id = ?
-              AND item_id = ? AND warehouse_id = ? AND quantity_remaining > 0
-            ORDER BY id
+            SELECT sb.id FROM stock_batches sb
+            WHERE sb.source_type = 'PURCHASE' AND sb.source_id = ?
+              AND sb.item_id = ? AND sb.quantity_remaining > 0
+              AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl
+                          JOIN locations l ON l.id = bsl.location_id
+                          WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)
+            ORDER BY sb.id
           `).all(line.source_item_id, line.item_id, warehouseId) as { id: number }[]
         ).map((r) => r.id)
       : (
@@ -343,8 +346,10 @@ function drawFromSourceBatches(
             WHERE sb.source_type = 'GOODS_RECEIPT'
               AND gri.po_item_id = ?
               AND sb.item_id = ?
-              AND sb.warehouse_id = ?
               AND sb.quantity_remaining > 0
+              AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl
+                          JOIN locations l ON l.id = bsl.location_id
+                          WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)
             ORDER BY sb.id
           `).all(line.source_item_id, line.item_id, warehouseId) as { id: number }[]
         ).map((r) => r.id);

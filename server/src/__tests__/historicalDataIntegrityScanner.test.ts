@@ -61,16 +61,31 @@ function createFixture(): Database.Database {
       quantity_reserved REAL NOT NULL DEFAULT 0,
       quantity_available REAL NOT NULL DEFAULT 0
     );
+    -- D31: no warehouse_id on the batch; the bin carries the warehouse.
     CREATE TABLE stock_batches (
       id INTEGER PRIMARY KEY,
       batch_no TEXT NOT NULL,
       item_id INTEGER NOT NULL,
-      warehouse_id INTEGER NOT NULL,
       source_type TEXT NOT NULL,
       source_id INTEGER NOT NULL,
       quantity_original REAL NOT NULL,
       quantity_remaining REAL NOT NULL,
       unit_cost REAL NOT NULL
+    );
+    CREATE TABLE locations (
+      id INTEGER PRIMARY KEY,
+      warehouse_id INTEGER NOT NULL,
+      location_code TEXT NOT NULL,
+      location_name TEXT NOT NULL
+    );
+    CREATE TABLE batch_stock_by_location (
+      batch_id INTEGER NOT NULL,
+      location_id INTEGER NOT NULL,
+      quantity_physical REAL NOT NULL DEFAULT 0,
+      quantity_reserved REAL NOT NULL DEFAULT 0,
+      quantity_available REAL NOT NULL DEFAULT 0,
+      status_override TEXT,
+      PRIMARY KEY (batch_id, location_id)
     );
     CREATE TABLE goods_receipts (
       id INTEGER PRIMARY KEY,

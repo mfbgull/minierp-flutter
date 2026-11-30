@@ -65,10 +65,17 @@ export function assertInboundDateNotRetroactive(
 
   const consumedAhead = db
     .prepare(
-      `SELECT id, batch_no, received_date FROM stock_batches
-       WHERE item_id = ? AND warehouse_id = ?
-         AND received_date > ?
-         AND quantity_remaining < quantity_original
+      // D31: a batch has no warehouse column. Per warehouse means the
+      // warehouses its bins belong to.
+      `SELECT sb.id, sb.batch_no, sb.received_date FROM stock_batches sb
+       WHERE sb.item_id = ?
+         AND EXISTS (
+           SELECT 1 FROM batch_stock_by_location bsl
+           JOIN locations l ON l.id = bsl.location_id
+           WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?
+         )
+         AND sb.received_date > ?
+         AND sb.quantity_remaining < sb.quantity_original
        LIMIT 1`,
     )
     .get(itemId, warehouseId, effectiveDate) as

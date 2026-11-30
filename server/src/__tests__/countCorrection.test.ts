@@ -74,10 +74,10 @@ function setup(): CountFixture {
   // a DEFAULT bin, because the consume path reads bins only.
   const batchId = db.prepare(`
     INSERT INTO stock_batches (
-      batch_no, item_id, warehouse_id, source_type, source_id,
+      batch_no, item_id, source_type, source_id,
       quantity_original, quantity_remaining, unit_cost, received_date
-    ) VALUES (?, ?, ?, 'OPENING', 0, 20, 20, 10, '2026-09-01')
-  `).run(`PCC-BATCH-${seq}`, itemId, warehouseId).lastInsertRowid as number;
+    ) VALUES (?, ?, 'OPENING', 0, 20, 20, 10, '2026-09-01')
+  `).run(`PCC-BATCH-${seq}`, itemId).lastInsertRowid as number;
   db.prepare(`
     INSERT OR IGNORE INTO locations (warehouse_id, location_code, location_name)
     VALUES (?, 'DEFAULT', 'Default')

@@ -98,13 +98,12 @@ function seedPurchase(db: Database.Database, overrides: PurchaseSeedOverrides = 
 
   const batchId = db.prepare(`
     INSERT INTO stock_batches (
-      batch_no, item_id, warehouse_id, source_type, source_id,
+      batch_no, item_id, source_type, source_id,
       quantity_original, quantity_remaining, unit_cost, received_date
-    ) VALUES (?, ?, ?, 'PURCHASE', ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, 'PURCHASE', ?, ?, ?, ?, ?)
   `).run(
     `BATCH-${purchaseId}`,
     itemId,
-    warehouseId,
     purchaseId,
     qty,
     qty,

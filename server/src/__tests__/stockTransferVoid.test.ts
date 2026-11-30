@@ -119,8 +119,8 @@ describe('Stock transfer void (Phase 4)', () => {
     // Batches: source layer restored, mirrored layer drained
     const coverage = (db.prepare(`
       SELECT
-        (SELECT COALESCE(SUM(quantity_remaining), 0) FROM stock_batches WHERE item_id = ? AND warehouse_id = ?) AS src_cov,
-        (SELECT COALESCE(SUM(quantity_remaining), 0) FROM stock_batches WHERE item_id = ? AND warehouse_id = ?) AS dst_cov
+        (SELECT COALESCE(SUM(quantity_remaining), 0) FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)) AS src_cov,
+        (SELECT COALESCE(SUM(quantity_remaining), 0) FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)) AS dst_cov
     `).get(itemId, fromWh, itemId, toWh) as { src_cov: number; dst_cov: number });
     expect(coverage.src_cov).toBeCloseTo(20, 3);
     expect(coverage.dst_cov).toBeCloseTo(0, 3);

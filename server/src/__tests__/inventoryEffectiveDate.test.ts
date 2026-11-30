@@ -186,7 +186,7 @@ describe('ACCT-006 D2 — expiry is judged at the transaction date, not today', 
 
     runExpiryDetection(db);
     const afterSweep = db.prepare(
-      `SELECT quantity_remaining FROM stock_batches WHERE item_id = ? AND warehouse_id = ?`,
+      `SELECT quantity_remaining FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)`,
     ).get(item, warehouseId) as { quantity_remaining: number } | undefined;
     expect(Number(afterSweep?.quantity_remaining ?? 0)).toBe(0);
 

@@ -42,9 +42,6 @@ const backfills = {
   invoiceHeaderDiscount: (db: Database.Database) =>
     lazyRequire<typeof import('../migrations/backfillInvoiceHeaderDiscount')>('../migrations/backfillInvoiceHeaderDiscount')
       .runBackfillInvoiceHeaderDiscount(db),
-  batchLocations: (db: Database.Database) =>
-    lazyRequire<typeof import('../migrations/backfillBatchLocations')>('../migrations/backfillBatchLocations')
-      .runBackfillBatchLocations(db),
   mobileInvoiceStockReference: (db: Database.Database) =>
     lazyRequire<typeof import('../migrations/backfillMobileInvoiceStockReference')>('../migrations/backfillMobileInvoiceStockReference')
       .runBackfillMobileInvoiceStockReference(db),
@@ -1520,8 +1517,12 @@ export function runBatchSourceTypeRebuild(targetDb: Database.Database = db): voi
       const hasCreatedAt = batchCols.some((c) => c.name === 'created_at');
       const hasHalted = batchCols.some((c) => c.name === 'halted');
       const hasHaltedReason = batchCols.some((c) => c.name === 'halted_reason');
+      // D31: migration 136 drops warehouse_id. A rebuild must preserve the
+      // current shape, never re-invent a column the chain removed.
+      const hasWarehouse = batchCols.some((c) => c.name === 'warehouse_id');
       const copyCols = [
-        'id', 'batch_no', 'item_id', 'warehouse_id',
+        'id', 'batch_no', 'item_id',
+        ...(hasWarehouse ? ['warehouse_id'] : []),
         `CASE
            WHEN source_type IN ('PURCHASE') AND source_id = 0 THEN 'RECON'
            WHEN source_type = 'PURCHASE' AND source_id > 0
@@ -1535,7 +1536,7 @@ export function runBatchSourceTypeRebuild(targetDb: Database.Database = db): voi
       if (hasExpiry) copyCols.push('expiry_date');
       if (hasHalted) copyCols.push('halted');
       if (hasHaltedReason) copyCols.push('halted_reason');
-      const insertCols = ['id', 'batch_no', 'item_id', 'warehouse_id', 'source_type', 'source_id', 'quantity_original', 'quantity_remaining', 'unit_cost', 'received_date'];
+      const insertCols = ['id', 'batch_no', 'item_id', ...(hasWarehouse ? ['warehouse_id'] : []), 'source_type', 'source_id', 'quantity_original', 'quantity_remaining', 'unit_cost', 'received_date'];
       if (hasCreatedAt) insertCols.push('created_at');
       if (hasExpiry) insertCols.push('expiry_date');
       if (hasHalted) insertCols.push('halted');
@@ -1548,8 +1549,7 @@ export function runBatchSourceTypeRebuild(targetDb: Database.Database = db): voi
         CREATE TABLE stock_batches_new (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,
             batch_no        VARCHAR(50) UNIQUE NOT NULL,
-            item_id         INTEGER NOT NULL REFERENCES items(id),
-            warehouse_id    INTEGER NOT NULL REFERENCES warehouses(id),
+            item_id         INTEGER NOT NULL REFERENCES items(id),${hasWarehouse ? '\n            warehouse_id    INTEGER NOT NULL REFERENCES warehouses(id),' : ''}
             source_type     VARCHAR(20) NOT NULL CHECK(source_type IN ${BATCH_SOURCE_TYPES}),
             source_id       INTEGER NOT NULL,
             quantity_original DECIMAL(15,3) NOT NULL DEFAULT 0,
@@ -1588,7 +1588,7 @@ export function runBatchSourceTypeRebuild(targetDb: Database.Database = db): voi
 
       // Restore indexes from add-batch-costing.sql (+ expiry index when present).
       targetDb.exec(`
-        CREATE INDEX IF NOT EXISTS idx_stock_batches_item ON stock_batches(item_id, warehouse_id);
+        CREATE INDEX IF NOT EXISTS idx_stock_batches_item ON stock_batches(${hasWarehouse ? 'item_id, warehouse_id' : 'item_id'});
         CREATE INDEX IF NOT EXISTS idx_stock_batches_source ON stock_batches(source_type, source_id);
         CREATE INDEX IF NOT EXISTS idx_stock_batches_batch_no ON stock_batches(batch_no);
       `);
@@ -1752,12 +1752,13 @@ function runStockInvariantChecksRebuild(): void {
       if (batchNeeds) {
         const cols0 = (db.prepare(`SELECT name FROM pragma_table_info('stock_batches')`).all() as Array<{ name: string }>).map(c => c.name);
         const optionalDefs = optionalStockBatchDefinitions(cols0);
+        // D31: migration 136 drops warehouse_id; keep the rebuild shape-neutral.
+        const hasWarehouse = cols0.includes('warehouse_id');
         db.exec(`
           CREATE TABLE stock_batches_inv (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               batch_no VARCHAR(50) UNIQUE NOT NULL,
-              item_id INTEGER NOT NULL REFERENCES items(id),
-              warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),
+              item_id INTEGER NOT NULL REFERENCES items(id),${hasWarehouse ? '\n              warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),' : ''}
               source_type VARCHAR(20) NOT NULL CHECK(source_type IN ('PRODUCTION','PURCHASE','GOODS_RECEIPT','RETURN','ADJUSTMENT','OPENING','TRANSFER','RECON')),
               source_id INTEGER NOT NULL,
               quantity_original DECIMAL(15,3) NOT NULL DEFAULT 0,
@@ -1769,7 +1770,7 @@ function runStockInvariantChecksRebuild(): void {
         `);
         // Column-aware copy
         const cols = (db.prepare(`SELECT name FROM pragma_table_info('stock_batches')`).all() as Array<{ name: string }>).map((c) => c.name);
-        const base = ['id','batch_no','item_id','warehouse_id','source_type','source_id','quantity_original','quantity_remaining','unit_cost','received_date'];
+        const base = ['id','batch_no','item_id', ...(hasWarehouse ? ['warehouse_id'] : []), 'source_type','source_id','quantity_original','quantity_remaining','unit_cost','received_date'];
         const optional = ['created_at','expiry_date','halted','halted_reason'].filter(c => cols.includes(c));
         const allCols = [...base, ...optional];
         db.exec(`
@@ -1779,7 +1780,7 @@ function runStockInvariantChecksRebuild(): void {
         db.exec(`
           DROP TABLE stock_batches;
           ALTER TABLE stock_batches_inv RENAME TO stock_batches;
-          CREATE INDEX IF NOT EXISTS idx_stock_batches_item ON stock_batches(item_id, warehouse_id);
+          CREATE INDEX IF NOT EXISTS idx_stock_batches_item ON stock_batches(${hasWarehouse ? 'item_id, warehouse_id' : 'item_id'});
           CREATE INDEX IF NOT EXISTS idx_stock_batches_source ON stock_batches(source_type, source_id);
           CREATE INDEX IF NOT EXISTS idx_stock_batches_batch_no ON stock_batches(batch_no);
         `);
@@ -2326,14 +2327,20 @@ export function applyPendingMigrations(): void {
   // Repair: re-add stock_batches halted/halted_reason when an older rebuild
   // dropped them (FEFO consumption hard-fails without the column).
   runLedgered('fn.runBatchHaltColumnsRepairMigration', runBatchHaltColumnsRepairMigration);
-  // Order matters: the schema (tables) must exist before the backfill
-  // queries them — on a fresh database the backfill would otherwise
-  // hard-fail on missing batch_stock_by_location/locations tables. The
+  // Order matters: the schema (tables) must exist before anything queries
+  // them — on a fresh database later steps would otherwise hard-fail on
+  // missing batch_stock_by_location/locations tables. The
   // purchase_return_batches.location_id column also references locations,
   // so its guarded add runs after this file too.
+  //
+  // D31: the old fn.backfillBatchLocations step is retired. It read
+  // stock_batches.warehouse_id, a column migration 136 drops, and it only
+  // ever ran on databases older than add-batch-location-model.sql. Every
+  // add path now seeds a bin ungated, so the step is redundant on any
+  // database that can reach 136. Existing ledger rows for it stay harmlessly
+  // unread (the file is gone, so checksum verification warns and skips).
   runLedgered("add-batch-location-model.sql");
   runLedgered('fn.runPurchaseReturnBatchesLocationMigration', runPurchaseReturnBatchesLocationMigration);
-  runLedgered("fn.backfillBatchLocations", () => backfills.batchLocations(db));
   // TASK 17: mobile-invoice SALE movements were keyed to the invoice ID while
   // every reversal resolves them by invoice_no, so a cancelled mobile invoice
   // left stock permanently reduced. Re-key the legacy movements and restore the
@@ -2487,6 +2494,7 @@ export function applyPendingMigrations(): void {
   runLedgered('133_owner_withdrawal_bin_consumption.sql');
   runLedgered('134_owner_withdrawal_consumption.sql');
   runLedgered('135_drop_legacy_stock_columns.sql', undefined, { noTxn: true });
+  runLedgered('136_drop_stock_batch_warehouse_column.sql', undefined, { noTxn: true });
   runLedgered('fn.runIdempotencyResponseWarningsMigration', runIdempotencyResponseWarningsMigration);
   // Boot-time guard (spec §4.1): the restocking-fee posting resolves 4150 at
   // return time — a legacy COA predating GL foundation must fail the boot

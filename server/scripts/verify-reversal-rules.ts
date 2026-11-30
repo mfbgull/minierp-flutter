@@ -551,7 +551,10 @@ function createPostedInvoice(invoiceNo: string, qty: number, unitPrice: number):
     SELECT COUNT(*) AS c FROM (
       SELECT b.item_id, b.warehouse_id
       FROM stock_balances b
-      LEFT JOIN stock_batches s ON s.item_id = b.item_id AND s.warehouse_id = b.warehouse_id
+      LEFT JOIN stock_batches s ON s.item_id = b.item_id
+        AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl
+                    JOIN locations l ON l.id = bsl.location_id
+                    WHERE bsl.batch_id = s.id AND l.warehouse_id = b.warehouse_id)
       WHERE (b.item_id = ? AND b.warehouse_id = ?) OR (b.item_id = ? AND b.warehouse_id = ?)
       GROUP BY b.item_id, b.warehouse_id
       HAVING ABS(b.quantity_physical - COALESCE(SUM(s.quantity_remaining), 0)) > 0.005
@@ -614,7 +617,10 @@ function createPostedInvoice(invoiceNo: string, qty: number, unitPrice: number):
     SELECT COUNT(*) AS c FROM (
       SELECT b.item_id, b.warehouse_id
       FROM stock_balances b
-      LEFT JOIN stock_batches s ON s.item_id = b.item_id AND s.warehouse_id = b.warehouse_id
+      LEFT JOIN stock_batches s ON s.item_id = b.item_id
+        AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl
+                    JOIN locations l ON l.id = bsl.location_id
+                    WHERE bsl.batch_id = s.id AND l.warehouse_id = b.warehouse_id)
       WHERE b.item_id = ? AND b.warehouse_id = ?
       GROUP BY b.item_id, b.warehouse_id
       HAVING ABS(b.quantity_physical - COALESCE(SUM(s.quantity_remaining), 0)) > 0.005

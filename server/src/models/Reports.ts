@@ -263,7 +263,7 @@ function getBatchTraceability(db: Database.Database, itemId: number) {
       sb.id,
       sb.batch_no,
       sb.item_id,
-      sb.warehouse_id,
+      l.warehouse_id,
       w.warehouse_name,
       sb.source_type,
       sb.source_id,
@@ -273,7 +273,12 @@ function getBatchTraceability(db: Database.Database, itemId: number) {
       sb.received_date,
       (sb.quantity_original - sb.quantity_remaining) as quantity_sold
     FROM stock_batches sb
-    JOIN warehouses w ON sb.warehouse_id = w.id
+    -- D31: the batch's warehouse is the location of its largest bin.
+    LEFT JOIN batch_stock_by_location bsl ON bsl.id = (
+      SELECT id FROM batch_stock_by_location WHERE batch_id = sb.id AND quantity_physical > 0
+      ORDER BY quantity_physical DESC, id ASC LIMIT 1)
+    LEFT JOIN locations l ON l.id = bsl.location_id
+    LEFT JOIN warehouses w ON w.id = l.warehouse_id
     WHERE sb.item_id = ?
     ORDER BY sb.received_date DESC
   `).all(itemId) as Array<{
@@ -760,9 +765,13 @@ function getExpiryReport(
       ) as gl_account
     FROM stock_batches sb
     JOIN items i ON sb.item_id = i.id
-    JOIN warehouses w ON sb.warehouse_id = w.id
+    LEFT JOIN batch_stock_by_location bsl ON bsl.id = (
+      SELECT id FROM batch_stock_by_location WHERE batch_id = sb.id AND quantity_physical > 0
+      ORDER BY quantity_physical DESC, id ASC LIMIT 1)
+    LEFT JOIN locations l ON l.id = bsl.location_id
+    JOIN warehouses w ON w.id = l.warehouse_id
     WHERE sb.quantity_remaining > 0 AND sb.expiry_date IS NOT NULL
-      ${opts.warehouseId ? 'AND sb.warehouse_id = @warehouseId' : ''}
+      ${opts.warehouseId ? 'AND l.warehouse_id = @warehouseId' : ''}
     ORDER BY sb.expiry_date ASC
   `).all(opts.warehouseId ? { warehouseId: opts.warehouseId } : {}) as Array<Omit<ExpiryReportRow, 'status'>>;
 
@@ -790,7 +799,11 @@ function getExpiryAlerts(db: Database.Database, days: number): Array<{
       CAST(julianday(sb.expiry_date) - julianday(date('now', 'localtime')) AS INTEGER) as days_remaining
     FROM stock_batches sb
     JOIN items i ON sb.item_id = i.id
-    JOIN warehouses w ON sb.warehouse_id = w.id
+    LEFT JOIN batch_stock_by_location bsl ON bsl.id = (
+      SELECT id FROM batch_stock_by_location WHERE batch_id = sb.id AND quantity_physical > 0
+      ORDER BY quantity_physical DESC, id ASC LIMIT 1)
+    LEFT JOIN locations l ON l.id = bsl.location_id
+    JOIN warehouses w ON w.id = l.warehouse_id
     WHERE sb.quantity_remaining > 0 AND sb.expiry_date IS NOT NULL
       AND sb.expiry_date <= date('now', 'localtime', '+' || @days || ' days')
     ORDER BY sb.expiry_date ASC
@@ -861,11 +874,17 @@ function getInventoryValuation(db: Database.Database): InventoryValuationReport 
 
   // sellable = batches NOT at the EXPIRED warehouse, not expired by date,
   // not halted. Per-batch rows so cost basis stays exact.
+  // D31: attribute each batch to the warehouse of its largest bin, once.
+  // EXISTS in both buckets would count a multi-warehouse batch twice.
   const sellableRows = db.prepare(`
     SELECT sb.quantity_remaining as q, sb.quantity_remaining * sb.unit_cost as v
     FROM stock_batches sb
+    LEFT JOIN batch_stock_by_location bsl ON bsl.id = (
+      SELECT id FROM batch_stock_by_location WHERE batch_id = sb.id AND quantity_physical > 0
+      ORDER BY quantity_physical DESC, id ASC LIMIT 1)
+    LEFT JOIN locations l ON l.id = bsl.location_id
     WHERE sb.quantity_remaining > 0
-      AND sb.warehouse_id <> @expiredWh
+      AND (l.warehouse_id IS NULL OR l.warehouse_id <> @expiredWh)
       AND (sb.expiry_date IS NULL OR date(sb.expiry_date) >= date('now', 'localtime'))
       ${columnExistsSafe(db, 'stock_batches', 'halted') ? 'AND COALESCE(sb.halted, 0) = 0' : ''}
   `).all({ expiredWh: expiredWhId }) as Array<{ q: number; v: number }>;
@@ -886,7 +905,12 @@ function getInventoryValuation(db: Database.Database): InventoryValuationReport 
   const expiredRows = db.prepare(`
     SELECT sb.quantity_remaining as q, sb.quantity_remaining * sb.unit_cost as v
     FROM stock_batches sb
-    WHERE sb.quantity_remaining > 0 AND sb.warehouse_id = @expiredWh
+    LEFT JOIN batch_stock_by_location bsl ON bsl.id = (
+      SELECT id FROM batch_stock_by_location WHERE batch_id = sb.id AND quantity_physical > 0
+      ORDER BY quantity_physical DESC, id ASC LIMIT 1)
+    LEFT JOIN locations l ON l.id = bsl.location_id
+    WHERE sb.quantity_remaining > 0
+      AND l.warehouse_id = @expiredWh
   `).all({ expiredWh: expiredWhId }) as Array<{ q: number; v: number }>;
   const expired = sum(expiredRows);
 

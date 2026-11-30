@@ -22,7 +22,10 @@ describe('read-only reconciliation CLI', () => {
       CREATE TABLE items(id INTEGER PRIMARY KEY,item_code TEXT,item_name TEXT);
       CREATE TABLE warehouses(id INTEGER PRIMARY KEY,warehouse_name TEXT);
       CREATE TABLE stock_balances(item_id INTEGER,warehouse_id INTEGER,quantity_physical REAL);
-      CREATE TABLE stock_batches(item_id INTEGER,warehouse_id INTEGER,quantity_remaining REAL);
+      CREATE TABLE stock_batches(id INTEGER PRIMARY KEY,item_id INTEGER,quantity_remaining REAL);
+      CREATE TABLE locations(id INTEGER PRIMARY KEY,warehouse_id INTEGER,location_code TEXT);
+      CREATE TABLE batch_stock_by_location(batch_id INTEGER,location_id INTEGER,quantity_physical REAL,
+        quantity_reserved REAL,quantity_available REAL,status_override TEXT);
       CREATE TABLE stock_movements(id INTEGER PRIMARY KEY,item_id INTEGER,movement_no TEXT,movement_type TEXT,
         quantity REAL,unit_cost REAL,batch_id INTEGER,reference_doctype TEXT,reference_docno TEXT,movement_date TEXT);
       CREATE TABLE suppliers(id INTEGER PRIMARY KEY,supplier_name TEXT);
@@ -37,7 +40,9 @@ describe('read-only reconciliation CLI', () => {
       INSERT INTO warehouses VALUES(1,'Main');
       INSERT INTO suppliers VALUES(1,'Supplier');
       INSERT INTO stock_balances VALUES(1,1,5),(2,1,1);
-      INSERT INTO stock_batches VALUES(1,1,5),(2,1,1);
+      INSERT INTO stock_batches VALUES(1,1,5),(2,2,1);
+      INSERT INTO locations VALUES(1,1,'DEFAULT');
+      INSERT INTO batch_stock_by_location VALUES(1,1,5,0,5,NULL),(2,1,1,0,1,NULL);
       INSERT INTO purchase_orders VALUES(1,'PO-1','2026-01-01',1,'Received'),(2,'PO-2','2026-01-01',1,'Sent');
       INSERT INTO purchase_order_items VALUES(1,1,1,5,2),(2,2,1,5,2);
       INSERT INTO goods_receipt_items VALUES(1,5);

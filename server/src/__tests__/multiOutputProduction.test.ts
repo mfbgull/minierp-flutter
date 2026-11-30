@@ -214,10 +214,15 @@ describe('joint production: cost split, valuation and GL', () => {
   it('adds every output to the finished-goods warehouse in its OWN batch', () => {
     const batches = db
       .prepare(
-        `SELECT item_id, warehouse_id, quantity_original, quantity_remaining, unit_cost
-         FROM stock_batches
-         WHERE source_type = 'PRODUCTION' AND source_id = ?
-         ORDER BY id ASC`,
+        `SELECT sb.item_id,
+                (SELECT l.warehouse_id FROM batch_stock_by_location bsl
+                 JOIN locations l ON l.id = bsl.location_id
+                 WHERE bsl.batch_id = sb.id
+                 ORDER BY bsl.quantity_physical DESC, bsl.id ASC LIMIT 1) AS warehouse_id,
+                sb.quantity_original, sb.quantity_remaining, sb.unit_cost
+         FROM stock_batches sb
+         WHERE sb.source_type = 'PRODUCTION' AND sb.source_id = ?
+         ORDER BY sb.id ASC`,
       )
       .all(productionId) as Array<{
       item_id: number;

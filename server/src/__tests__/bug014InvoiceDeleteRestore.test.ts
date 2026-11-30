@@ -36,13 +36,14 @@ function snapshot(itemId: number, wh: number): { balance: number; batch: number;
   const balance = db.prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
     .get(itemId, wh) as { quantity: number } | undefined;
   const batch = db.prepare(
-    'SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches WHERE item_id = ? AND warehouse_id = ?',
+    'SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)',
   ).get(itemId, wh) as { q: number };
   const loc = db.prepare(
     `SELECT COALESCE(SUM(bsl.quantity_available), 0) AS q
      FROM batch_stock_by_location bsl
      JOIN stock_batches sb ON sb.id = bsl.batch_id
-     WHERE sb.item_id = ? AND sb.warehouse_id = ?`,
+     JOIN locations l ON l.id = bsl.location_id
+     WHERE sb.item_id = ? AND l.warehouse_id = ?`,
   ).get(itemId, wh) as { q: number };
   return { balance: Number(balance?.quantity ?? 0), batch: Number(batch.q), location: Number(loc.q) };
 }

@@ -14,6 +14,7 @@
 import request from 'supertest';
 import app from '../app';
 import db from '../config/database';
+import { seedBatchBin } from './helpers/productionSchema';
 
 const TEST_PASSWORD = process.env.TEST_ADMIN_PASSWORD;
 if (!TEST_PASSWORD) {
@@ -46,13 +47,14 @@ function seedExpiredBatch(opts: {
       (SELECT id FROM users ORDER BY id LIMIT 1))
   `).run(opts.batchNo, opts.cost);
   const r = db.prepare(`
-    INSERT INTO stock_batches (batch_no,item_id,warehouse_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date,expiry_date)
-    VALUES (?,?,?,'PURCHASE',1,?,?,?, '2026-01-01', ?)
+    INSERT INTO stock_batches (batch_no,item_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date,expiry_date)
+    VALUES (?,?,'PURCHASE',1,?,?,?, '2026-01-01', ?)
   `).run(
     opts.batchNo,
-    item.lastInsertRowid as number,
-    wh, opts.qty, opts.qty, opts.cost, opts.expiry ?? '2026-01-01'
+    item.lastInsertRowid as number, opts.qty, opts.qty, opts.cost, opts.expiry ?? '2026-01-01'
   );
+  // D31: the batch's warehouse lives on its bin, so seed it too.
+  seedBatchBin(db, Number(r.lastInsertRowid), wh, opts.qty);
   // Mirror the stock_balances row the transfer/GRN flow would have created
   // (INV-21 CHECK forbids negative balances, so the WRITE_OFF's negative
   // leg needs this positive row to draw down).
@@ -137,7 +139,14 @@ describe('POST /api/inventory/expired/write-off', () => {
     expect(src.quantity_remaining).toBe(0);
     const expiredWh = expiredWhId();
     const mirror = db.prepare(
-      `SELECT id, quantity_remaining FROM stock_batches WHERE source_type = 'TRANSFER' AND warehouse_id = ? ORDER BY id DESC LIMIT 1`
+      `SELECT sb.id, sb.quantity_remaining FROM stock_batches sb
+       WHERE sb.source_type = 'TRANSFER'
+         AND EXISTS (
+           SELECT 1 FROM batch_stock_by_location bsl
+           JOIN locations l ON l.id = bsl.location_id
+           WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?
+         )
+       ORDER BY sb.id DESC LIMIT 1`
     ).get(expiredWh) as { id: number; quantity_remaining: number };
     const wo = db.prepare(`SELECT movement_type FROM stock_movements WHERE batch_id = ? AND movement_type = 'WRITE_OFF'`).get(mirror.id);
     expect(wo).toBeDefined();

@@ -127,11 +127,11 @@ describe('correctBatchReconciliation', () => {
     const batch = db
       .prepare(
         `INSERT INTO stock_batches
-           (batch_no, item_id, warehouse_id, source_type, source_id,
+           (batch_no, item_id, source_type, source_id,
             quantity_original, quantity_remaining, unit_cost, received_date)
-         VALUES (?, ?, ?, 'PURCHASE', 1, 10, 10, 2, '2026-01-01')`
+         VALUES (?, ?, 'PURCHASE', 1, 10, 10, 2, '2026-01-01')`
       )
-      .run(`REC-BATCH-${suffix}`, item.lastInsertRowid, warehouse.lastInsertRowid);
+      .run(`REC-BATCH-${suffix}`, item.lastInsertRowid);
     const location = db
       .prepare(
         `INSERT INTO locations (warehouse_id, location_code, location_name)

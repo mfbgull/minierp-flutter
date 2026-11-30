@@ -12,7 +12,7 @@
  */
 import Database from 'better-sqlite3';
 import StockMovementModel from '../models/StockMovement';
-import { createFixtureDb, cleanupFixtureDbs } from './helpers/productionSchema';
+import { createFixtureDb, cleanupFixtureDbs, seedBatchBin } from './helpers/productionSchema';
 
 afterAll(() => cleanupFixtureDbs());
 
@@ -31,12 +31,11 @@ db.prepare(`INSERT INTO users (username,email,password_hash,full_name,role,is_ac
 
 function seedExpiredBatch(db: Database.Database, batchNo: string, qty: number, cost = 5): number {
   const r = db.prepare(`
-    INSERT INTO stock_batches (batch_no,item_id,warehouse_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date,expiry_date)
-    VALUES (?,1,1,'PURCHASE',1,?,?,?,'2026-01-01','2026-08-01')
+    INSERT INTO stock_batches (batch_no,item_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date,expiry_date)
+    VALUES (?,1,'PURCHASE',1,?,?,?,'2026-01-01','2026-08-01')
   `).run(batchNo, qty, qty, cost);
   const batchId = r.lastInsertRowid as number;
-  // D31: the bin is the source of truth. Seed it with the batch, and keep the
-  // legacy column equal so old assertions still describe the same stock.
+  // D31: the bin is the only place a batch's warehouse is recorded.
   db.prepare(`INSERT INTO stock_balances (item_id,warehouse_id,quantity_physical) VALUES (1,1,?)`).run(qty);
   const loc = db.prepare(`SELECT id FROM locations WHERE warehouse_id = 1 AND location_code = 'DEFAULT'`).get() as { id: number };
   db.prepare(`
@@ -83,12 +82,13 @@ describe('recordExpiryTransfer (batch-targeted paired legs)', () => {
     // Source batch zeroed exactly once; mirror batch holds the qty at cost
     const src = db.prepare(`SELECT quantity_remaining FROM stock_batches WHERE id = ?`).get(batchId) as { quantity_remaining: number };
     expect(src.quantity_remaining).toBe(0);
-    const mirror = db.prepare(`SELECT quantity_remaining, unit_cost, warehouse_id, source_type FROM stock_batches WHERE id = ?`).get(result.mirrorBatchId) as {
-      quantity_remaining: number; unit_cost: number; warehouse_id: number; source_type: string;
+    const mirror = db.prepare(`SELECT quantity_remaining, unit_cost, source_type FROM stock_batches WHERE id = ?`).get(result.mirrorBatchId) as {
+      quantity_remaining: number; unit_cost: number; source_type: string;
     };
     expect(mirror.quantity_remaining).toBe(qty);
     expect(mirror.unit_cost).toBe(5);
-    expect(mirror.warehouse_id).toBe(expiredWh);
+    // D31: the mirror's warehouse is the warehouse of its bin.
+    expect(StockMovementModel.batchWarehouseId(result.mirrorBatchId, db)).toBe(expiredWh);
     expect(mirror.source_type).toBe('TRANSFER'); // plan 1.5 decision
 
     // Balances: source drained, destination gained (recordMovement's job)
@@ -131,9 +131,10 @@ describe('recordExpiryTransfer (batch-targeted paired legs)', () => {
 
     // Already at destination
     const atDest = db.prepare(`
-      INSERT INTO stock_batches (batch_no,item_id,warehouse_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date,expiry_date)
-      VALUES ('EXP-B4',1,?,'TRANSFER',1,2,2,5,'2026-01-01','2026-08-01')
-    `).run(expiredWh);
+      INSERT INTO stock_batches (batch_no,item_id,source_type,source_id,quantity_original,quantity_remaining,unit_cost,received_date,expiry_date)
+      VALUES ('EXP-B4',1,'TRANSFER',1,2,2,5,'2026-01-01','2026-08-01')
+    `).run();
+    seedBatchBin(db, Number(atDest.lastInsertRowid), expiredWh, 2);
     expect(() =>
       StockMovementModel.recordExpiryTransfer({ batchId: atDest.lastInsertRowid as number, toWarehouseId: expiredWh }, null, db)
     ).toThrow(/already at the destination/);

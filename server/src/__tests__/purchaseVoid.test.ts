@@ -64,13 +64,12 @@ function seedPurchase(db: Database.Database, overrides: PurchaseSeedOverrides = 
 
   const batchResult = db.prepare(`
     INSERT INTO stock_batches (
-      batch_no, item_id, warehouse_id, source_type, source_id,
+      batch_no, item_id, source_type, source_id,
       quantity_original, quantity_remaining, unit_cost, received_date
-    ) VALUES (?, ?, ?, 'PURCHASE', ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, 'PURCHASE', ?, ?, ?, ?, ?)
   `).run(
     `BATCH-V-${purchaseId}`,
     itemId,
-    warehouseId,
     purchaseId,
     quantity,
     quantity,
@@ -132,9 +131,9 @@ describe('task 3.6: purchase void lifecycle', () => {
                 VALUES (?, 'IT-DECOY', 'Decoy', 'Nos', 99, 1, 1)`).run(decoyItem);
     db.prepare(`
       INSERT INTO stock_batches (
-        batch_no, item_id, warehouse_id, source_type, source_id,
+        batch_no, item_id, source_type, source_id,
         quantity_original, quantity_remaining, unit_cost, received_date
-      ) VALUES ('BATCH-DECOY', ?, 1, 'PURCHASE', ?, 5, 5, 999, '2026-07-01')
+      ) VALUES ('BATCH-DECOY', ?, 'PURCHASE', ?, 5, 5, 999, '2026-07-01')
     `).run(decoyItem, nextId); // collides with the upcoming purchase id
 
     const pid = seedPurchase(db, { quantity: 10, unit_cost: 10 });

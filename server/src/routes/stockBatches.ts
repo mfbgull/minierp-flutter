@@ -88,10 +88,15 @@ router.get('/stock-batches', requirePermission('inventory', 'read'), (req, res) 
     let sql = `
       SELECT sb.*,
         i.item_code, i.item_name, i.manufacturer_name,
-        w.warehouse_code, w.warehouse_name
+        w.id AS warehouse_id, w.warehouse_code, w.warehouse_name
       FROM stock_batches sb
       LEFT JOIN items i ON sb.item_id = i.id
-      LEFT JOIN warehouses w ON sb.warehouse_id = w.id
+      -- D31: the warehouse comes from the bins, the only place it lives now.
+      LEFT JOIN warehouses w ON w.id = (
+        SELECT l.warehouse_id FROM batch_stock_by_location bsl
+        JOIN locations l ON l.id = bsl.location_id
+        WHERE bsl.batch_id = sb.id AND bsl.quantity_physical > 0
+        ORDER BY bsl.quantity_physical DESC, bsl.id ASC LIMIT 1)
       WHERE sb.quantity_remaining > 0
     `;
 
@@ -106,7 +111,9 @@ router.get('/stock-batches', requirePermission('inventory', 'read'), (req, res) 
         into.push(Number(item_id));
       }
       if (warehouse_id) {
-        out += ' AND sb.warehouse_id = ?';
+        out += ' AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl'
+          + ' JOIN locations l ON l.id = bsl.location_id'
+          + ' WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)';
         into.push(Number(warehouse_id));
       }
       if (halted !== undefined) {

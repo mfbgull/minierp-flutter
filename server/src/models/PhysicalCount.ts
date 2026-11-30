@@ -358,14 +358,13 @@ class PhysicalCountModel {
           const nextBatchNo = getNextBatchSequence(db);
           const batch = db.prepare(`
             INSERT INTO stock_batches (
-              batch_no, item_id, warehouse_id, source_type,
+              batch_no, item_id, source_type,
               source_id, quantity_original, quantity_remaining,
               unit_cost, received_date
-            ) VALUES (?, ?, ?, 'ADJUSTMENT', ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, 'ADJUSTMENT', ?, ?, ?, ?, ?)
           `).run(
             `BATCH-${new Date().getFullYear() % 100}-ADJ-${nextBatchNo.toString().padStart(4, '0')}`,
             item.item_id,
-            count.warehouse_id,
             countId,
             item.variance,
             item.variance,
@@ -641,14 +640,13 @@ class PhysicalCountModel {
           const nextBatchNo = getNextBatchSequence(db);
           const batchResult = db.prepare(`
             INSERT INTO stock_batches (
-              batch_no, item_id, warehouse_id, source_type,
+              batch_no, item_id, source_type,
               source_id, quantity_original, quantity_remaining,
               unit_cost, received_date
-            ) VALUES (?, ?, ?, 'ADJUSTMENT', ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, 'ADJUSTMENT', ?, ?, ?, ?, ?)
           `).run(
             `BATCH-${new Date().getFullYear() % 100}-ADJ-${nextBatchNo.toString().padStart(4, '0')}`,
             item.item_id,
-            count.warehouse_id,
             data.countId,
             correctedVariance,
             correctedVariance,

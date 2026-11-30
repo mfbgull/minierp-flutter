@@ -28,15 +28,31 @@ function createFixture(): Database.Database {
   `).run();
   const insert = db.prepare(`
     INSERT INTO stock_batches (
-      batch_no, item_id, warehouse_id, source_type, source_id,
+      batch_no, item_id, source_type, source_id,
       quantity_original, quantity_remaining, unit_cost, received_date,
       expiry_date, halted
-    ) VALUES (?, 1, ?, 'PURCHASE', 1, ?, ?, 10, '2026-01-01', ?, 0)
+    ) VALUES (?, 1, 'PURCHASE', 1, ?, ?, 10, '2026-01-01', ?, 0)
   `);
-  insert.run('B-EXPIRED', 1, 5, 5, isoDateOffset(-5));
-  insert.run('B-EXPIRING', 1, 4, 4, isoDateOffset(10));
-  insert.run('B-NORMAL', 2, 3, 3, isoDateOffset(100));
-  insert.run('B-ZERO', 1, 0, 0, isoDateOffset(5));
+  // D31: a batch has no warehouse column. Seed the DEFAULT bin of the
+  // warehouse each batch belongs to, the same shape the app writes.
+  const seed = (batchNo: string, warehouseId: number, qty: number, expiry: string): void => {
+    const batchId = Number(insert.run(batchNo, qty, qty, expiry).lastInsertRowid);
+    db.prepare(
+      `INSERT OR IGNORE INTO locations (warehouse_id, location_code, location_name)
+       VALUES (?, 'DEFAULT', 'Main')`
+    ).run(warehouseId);
+    const loc = db.prepare(
+      `SELECT id FROM locations WHERE warehouse_id = ? AND location_code = 'DEFAULT'`
+    ).get(warehouseId) as { id: number };
+    db.prepare(
+      `INSERT INTO batch_stock_by_location (batch_id, location_id, quantity_physical, quantity_reserved, quantity_available)
+       VALUES (?, ?, ?, 0, ?)`
+    ).run(batchId, loc.id, qty, qty);
+  };
+  seed('B-EXPIRED', 1, 5, isoDateOffset(-5));
+  seed('B-EXPIRING', 1, 4, isoDateOffset(10));
+  seed('B-NORMAL', 2, 3, isoDateOffset(100));
+  seed('B-ZERO', 1, 0, isoDateOffset(5));
   return db;
 }
 

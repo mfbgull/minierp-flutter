@@ -44,9 +44,9 @@ describe('POST /api/inventory/stock-transfers (INV-02)', () => {
 
     // Seed source batch: 10 @ 5 in WH 1
     db.prepare(`
-      INSERT INTO stock_batches (batch_no, item_id, warehouse_id, source_type, source_id,
+      INSERT INTO stock_batches (batch_no, item_id, source_type, source_id,
         quantity_original, quantity_remaining, unit_cost, received_date)
-      VALUES ('B-TRF-SRC', 1, 1, 'PURCHASE', 9001, 10, 10, 5, '2026-01-01')
+      VALUES ('B-TRF-SRC', 1, 'PURCHASE', 9001, 10, 10, 5, '2026-01-01')
     `).run();
     // D31: the bin is the source of truth, so seed the DEFAULT bins too.
     db.prepare(`INSERT OR IGNORE INTO locations (warehouse_id, location_code, location_name) VALUES (1,'DEFAULT','Warehouse'), (2,'DEFAULT','Warehouse')`).run();
@@ -77,7 +77,13 @@ describe('POST /api/inventory/stock-transfers (INV-02)', () => {
     // Destination: balance 4, mirrored TRANSFER layer at same cost
     const dstBal = db.prepare('SELECT quantity_physical FROM stock_balances WHERE item_id=1 AND warehouse_id=2').get() as { quantity_physical: number };
     expect(dstBal.quantity_physical).toBe(4);
-    const mirror = db.prepare(`SELECT source_type, unit_cost, quantity_remaining FROM stock_batches WHERE warehouse_id=2 AND item_id=1 ORDER BY id DESC LIMIT 1`).get() as { source_type: string; unit_cost: number; quantity_remaining: number };
+    const mirror = db.prepare(`
+      SELECT sb.source_type, sb.unit_cost, sb.quantity_remaining
+      FROM stock_batches sb
+      JOIN batch_stock_by_location bsl ON bsl.batch_id = sb.id
+      JOIN locations l ON l.id = bsl.location_id
+      WHERE l.warehouse_id = 2 AND sb.item_id = 1
+      ORDER BY sb.id DESC LIMIT 1`).get() as { source_type: string; unit_cost: number; quantity_remaining: number };
     expect(mirror.source_type).toBe('TRANSFER');
     expect(mirror.unit_cost).toBe(5);
     expect(mirror.quantity_remaining).toBe(4);
@@ -94,7 +100,15 @@ describe('POST /api/inventory/stock-transfers (INV-02)', () => {
     // Coverage invariant: batches == balances on both warehouses
     for (const wh of [1, 2]) {
       const bal = (db.prepare('SELECT quantity_physical AS quantity FROM stock_balances WHERE item_id=1 AND warehouse_id=?').get(wh) as { quantity: number }).quantity;
-      const cov = (db.prepare('SELECT COALESCE(SUM(quantity_remaining),0) s FROM stock_batches WHERE item_id=1 AND warehouse_id=?').get(wh) as { s: number }).s;
+      const cov = (db.prepare(`
+        SELECT COALESCE(SUM(sb.quantity_remaining), 0) AS s
+        FROM stock_batches sb
+        WHERE sb.item_id = 1
+          AND EXISTS (
+            SELECT 1 FROM batch_stock_by_location bsl
+            JOIN locations l ON l.id = bsl.location_id
+            WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?
+          )`).get(wh) as { s: number }).s;
       expect(cov).toBeCloseTo(bal, 3);
     }
   });

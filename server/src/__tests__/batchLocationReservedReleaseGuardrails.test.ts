@@ -57,7 +57,7 @@ function warehouseB(): number {
 
 function batchIdOf(itemId: number, wh: number): number {
   return (db.prepare(
-    'SELECT id FROM stock_batches WHERE item_id = ? AND warehouse_id = ? ORDER BY id DESC LIMIT 1',
+    'SELECT id FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?) ORDER BY id DESC LIMIT 1',
   ).get(itemId, wh) as { id: number }).id;
 }
 
@@ -197,7 +197,7 @@ describe('S-1 guardrails: reservation link must be validated, partial, flag-free
     await purchaseStock(itemId, warehouseA, 5, 40, cookie, '2026-10-01');
     await purchaseStock(itemId, warehouseA, 5, 42, cookie, '2026-10-05');
     const batches = db.prepare(
-      'SELECT id FROM stock_batches WHERE item_id = ? AND warehouse_id = ? ORDER BY received_date ASC, id ASC',
+      'SELECT id FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?) ORDER BY received_date ASC, id ASC',
     ).all(itemId, warehouseA) as Array<{ id: number }>;
     const oldBatch = batches[0].id;
     const newBatch = batches[1].id;

@@ -54,9 +54,12 @@ function flagUnbatchableStock(): void {
       w.warehouse_name,
       sb.quantity_physical as on_hand,
       COALESCE((
-        SELECT SUM(quantity_remaining)
-        FROM stock_batches
-        WHERE item_id = sb.item_id AND warehouse_id = sb.warehouse_id
+        SELECT SUM(b.quantity_remaining)
+        FROM stock_batches b
+        WHERE b.item_id = sb.item_id
+          AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl
+                      JOIN locations l ON l.id = bsl.location_id
+                      WHERE bsl.batch_id = b.id AND l.warehouse_id = sb.warehouse_id)
       ), 0) as covered
     FROM stock_balances sb
     JOIN items i ON i.id = sb.item_id

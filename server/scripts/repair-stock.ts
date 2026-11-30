@@ -39,6 +39,32 @@ const command = process.argv[2];
 
 // ── INV-04: unbatched-stock reconciliation ───────────────────────────
 
+/**
+ * D31: stock_batches has no warehouse column. Give a new batch one DEFAULT
+ * bin in its warehouse, the same way the app's own add paths do, so the bin
+ * layer stays the single source of coverage.
+ */
+function seedDefaultBin(batchId: number, warehouseId: number, quantity: number): void {
+  let location = db.prepare(
+    "SELECT id FROM locations WHERE warehouse_id = ? AND location_code = 'DEFAULT' LIMIT 1"
+  ).get(warehouseId) as { id: number } | undefined;
+  if (!location) {
+    db.prepare(`
+      INSERT OR IGNORE INTO locations (warehouse_id, location_code, location_name)
+      SELECT id, 'DEFAULT', warehouse_name FROM warehouses WHERE id = ?
+    `).run(warehouseId);
+    location = db.prepare(
+      "SELECT id FROM locations WHERE warehouse_id = ? AND location_code = 'DEFAULT' LIMIT 1"
+    ).get(warehouseId) as { id: number } | undefined;
+  }
+  if (!location) throw new Error(`Warehouse ${warehouseId} has no DEFAULT location`);
+  db.prepare(`
+    INSERT OR IGNORE INTO batch_stock_by_location
+      (batch_id, location_id, quantity_physical, quantity_reserved, quantity_available)
+    VALUES (?, ?, ?, 0, ?)
+  `).run(batchId, location.id, quantity, quantity);
+}
+
 function repairUnbatchedStock(): void {
   const settingsKey = 'repair.unbatched_stock.last_run';
   const lastRun = db.prepare('SELECT value FROM settings WHERE key = ?').get(settingsKey) as { value: string } | undefined;
@@ -52,9 +78,12 @@ function repairUnbatchedStock(): void {
       sb.warehouse_id,
       sb.quantity_physical as on_hand,
       COALESCE((
-        SELECT SUM(quantity_remaining)
-        FROM stock_batches
-        WHERE item_id = sb.item_id AND warehouse_id = sb.warehouse_id
+        SELECT SUM(b.quantity_remaining)
+        FROM stock_batches b
+        WHERE b.item_id = sb.item_id
+          AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl
+                      JOIN locations l ON l.id = bsl.location_id
+                      WHERE bsl.batch_id = b.id AND l.warehouse_id = sb.warehouse_id)
       ), 0) as covered,
       i.standard_cost
     FROM stock_balances sb
@@ -75,9 +104,12 @@ function repairUnbatchedStock(): void {
     const overBy = -uncovered;
     logger.warn(`Over-covered batches for item ${row.item_id}/wh ${row.warehouse_id} by ${overBy} — trimming oldest layers`);
     const layers = db.prepare(`
-      SELECT id, quantity_remaining FROM stock_batches
-      WHERE item_id = ? AND warehouse_id = ?
-      ORDER BY received_date ASC, id ASC
+      SELECT b.id, b.quantity_remaining FROM stock_batches b
+      WHERE b.item_id = ?
+        AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl
+                    JOIN locations l ON l.id = bsl.location_id
+                    WHERE bsl.batch_id = b.id AND l.warehouse_id = ?)
+      ORDER BY b.received_date ASC, b.id ASC
     `).all(row.item_id, row.warehouse_id) as Array<{ id: number; quantity_remaining: number }>;
     let toTrim = overBy;
     for (const layer of layers) {
@@ -91,10 +123,10 @@ function repairUnbatchedStock(): void {
   const run = db.transaction(() => {
     const insertBatch = db.prepare(`
       INSERT INTO stock_batches (
-        batch_no, item_id, warehouse_id, source_type,
+        batch_no, item_id, source_type,
         source_id, quantity_original, quantity_remaining,
         unit_cost, received_date
-      ) VALUES (?, ?, ?, 'RECON', 0, ?, ?, ?, ?)
+      ) VALUES (?, ?, 'RECON', 0, ?, ?, ?, ?)
     `);
 
     for (const row of rows) {
@@ -128,15 +160,15 @@ function repairUnbatchedStock(): void {
       const nextNo = getNextSequenceNumber(db, 'BATCH_RECON_last_no');
       const batchNo = `BATCH-${new Date().getFullYear() % 100}-RECON-${nextNo.toString().padStart(4, '0')}`;
 
-      insertBatch.run(
+      const inserted = insertBatch.run(
         batchNo,
         row.item_id,
-        row.warehouse_id,
         uncovered,
         uncovered,
         unitCost,
         new Date().toISOString().split('T')[0]
       );
+      seedDefaultBin(Number(inserted.lastInsertRowid), row.warehouse_id, uncovered);
 
       // Balancing journal entry for every capitalised amount — uses the
       // legacy journal_entries shape (reference_type/reference_id +

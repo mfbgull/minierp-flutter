@@ -316,8 +316,14 @@ describe('joint production stamps expiry per output line', () => {
     // though it shares the production with an expiry-tracking sibling.
     const { runExpiryDetection } = await import('../boot/expiryDetection');
     runExpiryDetection(db);
+    // D31: the batch's warehouse is the warehouse of its bin.
     const swept = db
-      .prepare(`SELECT warehouse_id FROM stock_batches WHERE source_type = 'PRODUCTION' AND source_id = ? AND item_id = ?`)
+      .prepare(`
+        SELECT l.warehouse_id AS warehouse_id
+        FROM batch_stock_by_location bsl
+        JOIN locations l ON l.id = bsl.location_id
+        JOIN stock_batches sb ON sb.id = bsl.batch_id
+        WHERE sb.source_type = 'PRODUCTION' AND sb.source_id = ? AND sb.item_id = ?`)
       .get(productionId, outputB) as { warehouse_id: number };
     expect(swept.warehouse_id).toBe(warehouseId);
   });

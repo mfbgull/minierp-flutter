@@ -236,11 +236,11 @@ describe('inventory CRAP-42 controllers', () => {
       const batch = db
         .prepare(
           `INSERT INTO stock_batches
-             (batch_no, item_id, warehouse_id, source_type, source_id,
+             (batch_no, item_id, source_type, source_id,
               quantity_original, quantity_remaining, unit_cost, received_date)
-           VALUES ('REL-BATCH', ?, ?, 'PURCHASE', 1, 10, 10, 5, '2026-01-01')`
+           VALUES ('REL-BATCH', ?, 'PURCHASE', 1, 10, 10, 5, '2026-01-01')`
         )
-        .run(item.lastInsertRowid, warehouse.lastInsertRowid);
+        .run(item.lastInsertRowid);
       const location = db
         .prepare(
           `INSERT INTO locations (warehouse_id, location_code, location_name)

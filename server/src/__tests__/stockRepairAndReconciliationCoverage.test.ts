@@ -13,8 +13,11 @@ import {
  * `repairLegacyBOMItemsSchema` legacy-shape branches.
  */
 
-function legacyBatchDb(extraColumns = false): Database.Database {
+function legacyBatchDb(extraColumns = false, withWarehouse = true): Database.Database {
   const mem = new Database(':memory:');
+  // D31: migration 136 drops warehouse_id, so after it the rebuild runs on a
+  // table that no longer has the column. The function must accept both shapes.
+  const warehouseColumn = withWarehouse ? 'warehouse_id INTEGER NOT NULL,' : '';
   mem.exec(`
     CREATE TABLE items (id INTEGER PRIMARY KEY);
     CREATE TABLE warehouses (id INTEGER PRIMARY KEY);
@@ -23,7 +26,7 @@ function legacyBatchDb(extraColumns = false): Database.Database {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       batch_no TEXT UNIQUE NOT NULL,
       item_id INTEGER NOT NULL,
-      warehouse_id INTEGER NOT NULL,
+      ${warehouseColumn}
       source_type TEXT NOT NULL CHECK(source_type IN ('PURCHASE','PRODUCTION')),
       source_id INTEGER NOT NULL,
       quantity_original REAL NOT NULL DEFAULT 0,
@@ -44,8 +47,8 @@ function legacyBatchDb(extraColumns = false): Database.Database {
   mem.prepare('INSERT INTO warehouses (id) VALUES (1)').run();
   mem.prepare('INSERT INTO goods_receipt_items (id) VALUES (9)').run();
   const insert = mem.prepare(
-    `INSERT INTO stock_batches (batch_no, item_id, warehouse_id, source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date)
-     VALUES (?, 1, 1, ?, ?, 2, 2, 5, '2026-01-01')`
+    `INSERT INTO stock_batches (batch_no, item_id, ${withWarehouse ? 'warehouse_id, ' : ''}source_type, source_id, quantity_original, quantity_remaining, unit_cost, received_date)
+     VALUES (?, 1, ${withWarehouse ? '1, ' : ''}?, ?, 2, 2, 5, '2026-01-01')`
   );
   insert.run('LEG-RECON', 'PURCHASE', 0);
   insert.run('LEG-GR', 'PURCHASE', 9);
@@ -100,6 +103,25 @@ describe('runBatchSourceTypeRebuild', () => {
     mem.close();
   });
 
+  it('accepts the post-136 shape, where warehouse_id is already gone', () => {
+    const mem = legacyBatchDb(false, false);
+
+    runBatchSourceTypeRebuild(mem);
+
+    const columns = (mem.prepare(`SELECT name FROM pragma_table_info('stock_batches')`).all() as Array<{ name: string }>)
+      .map((c) => c.name);
+    expect(columns).not.toContain('warehouse_id');
+    const rows = mem
+      .prepare('SELECT batch_no, source_type FROM stock_batches ORDER BY id')
+      .all() as Array<{ batch_no: string; source_type: string }>;
+    expect(rows).toEqual([
+      { batch_no: 'LEG-RECON', source_type: 'RECON' },
+      { batch_no: 'LEG-GR', source_type: 'GOODS_RECEIPT' },
+      { batch_no: 'LEG-PROD', source_type: 'PRODUCTION' },
+    ]);
+    mem.close();
+  });
+
   it('no-ops when the table is already widened', () => {
     const mem = legacyBatchDb();
     runBatchSourceTypeRebuild(mem);
@@ -146,10 +168,10 @@ describe('runStockCoverageReconciliation mismatches', () => {
     balance.run(overItem, warehouseId, 2);
     db.prepare(
       `INSERT INTO stock_batches (
-         batch_no, item_id, warehouse_id, source_type, source_id,
+         batch_no, item_id, source_type, source_id,
          quantity_original, quantity_remaining, unit_cost, received_date
-       ) VALUES ('COV-OVER-BATCH', ?, ?, 'PURCHASE', 1, 5, 5, 4, '2026-01-01')`
-    ).run(overItem, warehouseId);
+       ) VALUES ('COV-OVER-BATCH', ?, 'PURCHASE', 1, 5, 5, 4, '2026-01-01')`
+    ).run(overItem);
   });
 
   it('is a no-op once D31 drops stock_balances.quantity', () => {

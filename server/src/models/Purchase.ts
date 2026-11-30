@@ -235,14 +235,13 @@ class PurchaseModel {
     // id spaces ever collide.
     const batchResult = db.prepare(`
       INSERT INTO stock_batches (
-        batch_no, item_id, warehouse_id, source_type,
+        batch_no, item_id, source_type,
         source_id, quantity_original, quantity_remaining,
         unit_cost, received_date, expiry_date
-      ) VALUES (?, ?, ?, 'PURCHASE', ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, 'PURCHASE', ?, ?, ?, ?, ?, ?)
     `).run(
       batchNo,
       item_id,
-      warehouse_id,
       purchaseId,
       quantity,
       quantity,

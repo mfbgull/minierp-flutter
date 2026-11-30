@@ -13,7 +13,7 @@ Legacy columns to remove:
 
 Migration 127 stays unchanged. The drops are two forward migrations:
 135 removes `stock_balances.quantity`, and 136 removes
-`stock_batches.warehouse_id`.
+`stock_batches.warehouse_id`. Both are shipped and registered.
 
 ## Why the code must move first
 
@@ -87,19 +87,53 @@ columns and the INV-21 CHECK constraints, and copies `quantity` into
 rebuild because the CHECK names the column. FK checks stay off during the
 rebuild; the file runs `PRAGMA foreign_key_check` and commits itself.
 
-**Migration 136 is still open: `stock_batches.warehouse_id` removal.** It is
-a separate change because about 33 write sites and readers still name the
-column. Migration 136 will:
+**Migration 136 is done: `136_drop_stock_batch_warehouse_column.sql`.**
+It creates `stock_batches_new` without `warehouse_id`, copies every row,
+drops the old table, renames the new table, and recreates the five indexes
+(including `idx_stock_batches_item` as `(item_id, received_date)`). It keeps
+the `source_type` CHECK, the `quantity_remaining` bounds CHECK and all
+foreign keys. The file opens and commits its own transaction.
 
-1. Rebuild `stock_batches` without `warehouse_id`, after dropping
-   `idx_stock_batches_item` (it names the column) and re-creating it as
-   `(item_id, received_date)`.
-2. Move the remaining readers to `locations.warehouse_id` through the bin
-   rows.
-3. Retire `runBackfillBatchLocations`, which can only work while the column
-   exists.
+What moved with 136:
+
+1. Every batch-to-warehouse question now goes through the bin rows:
+   `StockMovement.batchWarehouseId` resolves the warehouse of a batch from
+   its largest bin, and the expiry, damage and write-off transfers throw a
+   clear error when a batch has no bin at all.
+2. Reader queries use
+   `EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ...)`
+   so a batch is attributed to a warehouse only through its bins.
+3. `runBackfillBatchLocations` and its `fn.backfillBatchLocations` ledger
+   entry are removed; D31 makes the bin the only source, so there is nothing
+   left to backfill from.
+4. `runBatchSourceTypeRebuild` and `runStockInvariantChecksRebuild` accept
+   both table shapes, because they run on every boot after the drop.
+5. The idempotency guards in the transfer and write-off helpers run before
+   the warehouse lookup. A moved batch has zeroed bins, so the lookup would
+   otherwise hide the real reason a retry must fail.
 
 The dev database is rebuilt from migrations, not patched by hand.
+
+Four rehearsals were rescoped for 136, because a batch with no bin can no
+longer exist: `bug013LegacyUpgradeRehearsal.test.ts` rehearses 136 on a
+populated database, `batchLocationBackfill.test.ts` and
+`batchLocationBackfillReserved.test.ts` drive the live write paths and the
+idempotent mirror repair (132) instead of replaying 127, and
+`deploymentRehearsal.test.ts` flips the flag on a database whose batches
+already have bins. `bug013LegacyUpgrade`
+keeps its month-of-operations run, so sale, return, transfer and void stay
+covered on the upgraded copy.
+
+Known follow-up: `server/scripts/dev/audit-trace.ts` is a diagnostic harness
+that hand-writes its own SQL. It is not in `tsconfig` and CI never runs it,
+so it is stale after 135 and 136. It was already stale after 135. Port it to
+the bin model or delete it, with `auditTraceReadiness.test.ts`, in a separate
+change.
+
+Still open, and not part of the column drop: the flag seed in
+`add-batch-location-model.sql` stays `'0'`. That file is a frozen ledgered
+migration, and turning reservations on by default is a product call. The
+stock reads no longer depend on the flag value.
 
 ## Phase 5 — verification
 

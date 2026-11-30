@@ -360,13 +360,20 @@ function findC3MissingGl(db: Database.Database): HistoricalIntegrityFinding[] {
 
 function findH10UnbatchedBalances(db: Database.Database): HistoricalIntegrityFinding[] {
   const rows = db.prepare(`
-    WITH coverage AS (
-      SELECT
-        item_id,
-        warehouse_id,
-        SUM(COALESCE(quantity_remaining, 0)) AS covered
-      FROM stock_batches
-      GROUP BY item_id, warehouse_id
+    WITH batch_warehouse AS (
+      -- D31: a batch's warehouse comes from its bins, deduplicated so a
+      -- batch with two locations in one warehouse is not counted twice.
+      SELECT DISTINCT b.id AS batch_id, b.item_id, l.warehouse_id
+      FROM stock_batches b
+      JOIN batch_stock_by_location bsl ON bsl.batch_id = b.id
+      JOIN locations l ON l.id = bsl.location_id
+    ),
+    coverage AS (
+      SELECT bw.item_id, bw.warehouse_id,
+             SUM(COALESCE(b.quantity_remaining, 0)) AS covered
+      FROM batch_warehouse bw
+      JOIN stock_batches b ON b.id = bw.batch_id
+      GROUP BY bw.item_id, bw.warehouse_id
     )
     SELECT
       sb.item_id,

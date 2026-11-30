@@ -449,14 +449,13 @@ class ProductionModel {
 
           db.prepare(`
             INSERT INTO stock_batches (
-              batch_no, item_id, warehouse_id, source_type,
+              batch_no, item_id, source_type,
               source_id, quantity_original, quantity_remaining,
               unit_cost, received_date, expiry_date
-            ) VALUES (?, ?, ?, 'PRODUCTION', ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, 'PRODUCTION', ?, ?, ?, ?, ?, ?)
           `).run(
             lineBatchNo,
             line.item_id,
-            warehouse_id,
             productionId,
             lineQty,
             lineQty,

@@ -57,7 +57,7 @@ describe('H10 — Positive adjustments create costed batches', () => {
 
     const batch = db.prepare(`
       SELECT source_type, quantity_original, quantity_remaining, unit_cost
-      FROM stock_batches WHERE item_id = ? AND warehouse_id = ?
+      FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)
     `).get(itemId, whId) as {
       source_type: string; quantity_original: number;
       quantity_remaining: number; unit_cost: number;
@@ -163,7 +163,7 @@ describe('H10 — FIFO sale uses batch cost, not standard_cost', () => {
     expect(results[0].quantity).toBe(-15);
 
     const batch = db.prepare(`
-      SELECT quantity_remaining FROM stock_batches WHERE item_id = ? AND warehouse_id = ?
+      SELECT quantity_remaining FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)
     `).get(itemId, whId) as { quantity_remaining: number };
     expect(batch.quantity_remaining).toBe(25);
   });
@@ -224,7 +224,7 @@ describe('H10 — Multiple adjustments create separate batches (FIFO order)', ()
 
     const batches = db.prepare(`
       SELECT batch_no, quantity_remaining, unit_cost, received_date
-      FROM stock_batches WHERE item_id = ? AND warehouse_id = ?
+      FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)
       ORDER BY received_date ASC, id ASC
     `).all(itemId, whId) as Array<{
       batch_no: string; quantity_remaining: number;
@@ -253,8 +253,7 @@ describe('H10 — Multiple adjustments create separate batches (FIFO order)', ()
     expect(results[1].quantity).toBe(-5);
 
     const remaining = db.prepare(`
-      SELECT quantity_remaining, unit_cost FROM stock_batches
-      WHERE item_id = ? AND warehouse_id = ?
+      SELECT quantity_remaining, unit_cost FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)
       ORDER BY received_date ASC, id ASC
     `).all(itemId, whId) as Array<{ quantity_remaining: number; unit_cost: number }>;
 
@@ -293,7 +292,7 @@ describe('H10 — Profit calculation uses correct COGS from batch', () => {
     expect(sellingPrice - cogsPerUnit).toBe(50);
 
     const batch = db.prepare(`
-      SELECT quantity_remaining FROM stock_batches WHERE item_id = ? AND warehouse_id = ?
+      SELECT quantity_remaining FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)
     `).get(itemId, whId) as { quantity_remaining: number };
     expect(batch.quantity_remaining).toBe(90);
   });

@@ -700,10 +700,21 @@ batches 2 → 2, batchesWithoutLocation 2 → 0, batchLocations 0 → 2, zeroBal
 
 **D31 update (2026-11-29).** Gull decided that no install holds real stock,
 so the legacy columns go now (D31 in `audit/DECISIONS.md`). Migration 135 drops
-`stock_balances.quantity`; the mirror columns and the bin table are the only
-source. Migration 136 drops `stock_batches.warehouse_id` next. The bullets
-below that name `quantity`, `consumeLegacyBatches` or `mergeUncoveredBatches`
+`stock_balances.quantity`; migration 136 drops `stock_batches.warehouse_id`.
+The mirror columns and the bin table are the only source. The bullets below
+that name `quantity`, `consumeLegacyBatches` or `mergeUncoveredBatches`
 describe the state before 135 and no longer apply.
+
+Four rehearsals changed shape with 136, because a database can no longer hold
+a batch with no bin:
+
+- `bug013LegacyUpgradeRehearsal.test.ts` now rehearses 136 on a populated
+  database and keeps the month-of-operations run.
+- `batchLocationBackfill.test.ts` and `batchLocationBackfillReserved.test.ts`
+  can no longer replay 127 (a frozen file that runs before 136), so they drive
+  the live write paths and the idempotent mirror repair (132) instead.
+- `deploymentRehearsal.test.ts` flips the flag on a database whose batches
+  already have bins. The old "flip a legacy database" case was removed.
 
 **What shipped.**
 
@@ -721,7 +732,7 @@ describe the state before 135 and no longer apply.
 | Transfer void keeps both stock sources in step | `StockMovement.voidTransfer` — **found by the per-path A-J matrix** |
 | Drift invariant (over-report) | `batchLocationDriftImbalances` (per batch, per item+warehouse, per bin) |
 | Regression: void a return under both flag states | `src/__tests__/batchLocationVoidInvariants.test.ts` |
-| Regression: legacy flip, mixed state, idempotency | `src/__tests__/batchLocationBackfill.test.ts` |
+| Regression: batch always has a bin; flag flip keeps it sellable | `src/__tests__/batchLocationBackfill.test.ts` |
 | Regression: every flag-branching write path, both flag states, A-J | `src/__tests__/batchLocationPathMatrix.test.ts` |
 | Regression: one item split across a covered and an uncovered warehouse | `src/__tests__/batchLocationWarehouseScope.test.ts` |
 | Regression: a partly covered batch, a bin in another warehouse, one row per pair | `src/__tests__/batchLocationDoubleCount.test.ts` |

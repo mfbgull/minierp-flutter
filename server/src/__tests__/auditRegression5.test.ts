@@ -10,6 +10,7 @@ import request from 'supertest';
 import app from '../app';
 import db from '../config/database';
 import { getAuthCookie } from './helpers/invoiceReturnSpec';
+import { seedBatchBin } from './helpers/productionSchema';
 
 let cookie: string;
 let seq = 0;
@@ -27,10 +28,11 @@ function seedExpiredBatch(qty: number, unitCost: number): { batchId: number; bat
   `).run(batchNo, unitCost).lastInsertRowid as number;
   const wh = warehouseId('EXPIRED');
   const batchId = db.prepare(`
-    INSERT INTO stock_batches (batch_no, item_id, warehouse_id, source_type, source_id,
+    INSERT INTO stock_batches (batch_no, item_id, source_type, source_id,
       quantity_original, quantity_remaining, unit_cost, received_date, expiry_date)
-    VALUES (?, ?, ?, 'PURCHASE', 1, ?, ?, ?, '2026-01-01', '2026-01-01')
-  `).run(batchNo, itemId, wh, qty, qty, unitCost).lastInsertRowid as number;
+    VALUES (?, ?, 'PURCHASE', 1, ?, ?, ?, '2026-01-01', '2026-01-01')
+  `).run(batchNo, itemId, qty, qty, unitCost).lastInsertRowid as number;
+  seedBatchBin(db, batchId, wh, qty);
   db.prepare('INSERT INTO stock_balances (item_id, warehouse_id, quantity_physical) VALUES (?, ?, ?)').run(itemId, wh, qty);
   return { batchId, batchNo };
 }

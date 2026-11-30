@@ -23,8 +23,12 @@ describe('batch backfill CLI with fresh historical-shape fixtures', () => {
         quantity REAL,unit_cost REAL,purchase_date TEXT,batch_no TEXT);
       CREATE TABLE stock_movements(id INTEGER PRIMARY KEY,reference_docno TEXT,movement_type TEXT,
         quantity REAL,unit_cost REAL,batch_id INTEGER);
-      CREATE TABLE stock_batches(id INTEGER PRIMARY KEY,batch_no TEXT,item_id INTEGER,warehouse_id INTEGER,
+      CREATE TABLE stock_batches(id INTEGER PRIMARY KEY,batch_no TEXT,item_id INTEGER,
         source_type TEXT,source_id INTEGER,quantity_original REAL,quantity_remaining REAL,unit_cost REAL,received_date TEXT);
+      CREATE TABLE warehouses(id INTEGER PRIMARY KEY,warehouse_name TEXT);
+      CREATE TABLE locations(id INTEGER PRIMARY KEY,warehouse_id INTEGER,location_code TEXT,location_name TEXT);
+      CREATE TABLE batch_stock_by_location(batch_id INTEGER,location_id INTEGER,
+        quantity_physical REAL,quantity_reserved REAL,quantity_available REAL,updated_at TEXT);
     `);
   });
 
@@ -49,6 +53,8 @@ describe('batch backfill CLI with fresh historical-shape fixtures', () => {
       INSERT INTO stock_movements VALUES(1,'PRD-1','PRODUCTION',2,999,NULL),
         (2,'PRD-2','PRODUCTION',1,8,NULL),(3,'PUR-1','PURCHASE',4,7,NULL);
       INSERT INTO purchases VALUES(1,'PUR-1',1,1,4,7,'2026-01-04',NULL),(2,'PUR-2',1,1,1,3,'2026-01-05',NULL);
+      INSERT INTO warehouses VALUES(1,'Main');
+      INSERT INTO locations VALUES(1,1,'DEFAULT','Main');
     `);
     run();
     expect(db.prepare('SELECT source_type,source_id,quantity_remaining,unit_cost FROM stock_batches ORDER BY id').all()).toEqual([

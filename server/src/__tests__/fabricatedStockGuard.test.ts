@@ -43,7 +43,11 @@ describe('allocator must not fabricate stock', () => {
     // the exact shape the fallback used to fabricate against.
     db.prepare(
       `UPDATE stock_batches SET quantity_remaining = 0
-       WHERE item_id = ? AND warehouse_id = ?`,
+       WHERE id IN (SELECT sb.id FROM stock_batches sb
+                    WHERE sb.item_id = ?
+                      AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl
+                                  JOIN locations l ON l.id = bsl.location_id
+                                  WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?))`,
     ).run(itemId, warehouseId);
     db.prepare(
       `UPDATE batch_stock_by_location SET quantity_physical = 0, quantity_available = 0

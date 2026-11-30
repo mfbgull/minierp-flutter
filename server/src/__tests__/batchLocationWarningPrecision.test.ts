@@ -54,7 +54,11 @@ function secondLocation(wh: number, code: string): number {
 
 function batchIdOf(itemId: number, wh: number): number {
   return (db.prepare(
-    'SELECT id FROM stock_batches WHERE item_id = ? AND warehouse_id = ? ORDER BY id DESC LIMIT 1',
+    `SELECT sb.id FROM stock_batches sb
+     WHERE sb.item_id = ?
+       AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id
+                   WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)
+     ORDER BY sb.id DESC LIMIT 1`,
   ).get(itemId, wh) as { id: number }).id;
 }
 
@@ -354,7 +358,11 @@ describe('F6: duplicate per-batch warnings', () => {
     await purchaseStock(itemId, warehouseA, 3, 40, cookie, AS_OF);
     await purchaseStock(itemId, warehouseA, 3, 40, cookie, AS_OF);
     const batches = db.prepare(
-      'SELECT id FROM stock_batches WHERE item_id = ? AND warehouse_id = ? ORDER BY id ASC',
+      `SELECT sb.id FROM stock_batches sb
+       WHERE sb.item_id = ?
+         AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id
+                     WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?)
+       ORDER BY sb.id ASC`,
     ).all(itemId, warehouseA) as Array<{ id: number }>;
     expect(batches.length).toBe(2);
     upsertBin(batches[0].id, defaultLocation(warehouseA), 3, 0, 'DAMAGED');

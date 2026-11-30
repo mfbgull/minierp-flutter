@@ -46,7 +46,7 @@ function defaultLocation(wh: number): number {
 
 function batchIdOf(itemId: number, wh: number): number {
   return (db.prepare(
-    'SELECT id FROM stock_batches WHERE item_id = ? AND warehouse_id = ? ORDER BY id LIMIT 1',
+    'SELECT id FROM stock_batches sb WHERE sb.item_id = ? AND EXISTS (SELECT 1 FROM batch_stock_by_location bsl JOIN locations l ON l.id = bsl.location_id WHERE bsl.batch_id = sb.id AND l.warehouse_id = ?) ORDER BY id LIMIT 1',
   ).get(itemId, wh) as { id: number }).id;
 }
 

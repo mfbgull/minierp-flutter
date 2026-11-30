@@ -1,5 +1,11 @@
 /**
- * S-6: migration 127 must not wipe a live reservation on upgrade.
+ * S-6: the mirror repair must not wipe a live reservation on upgrade.
+ *
+ * D31 note: this spec used to replay migration 127 too. Migration 136 drops
+ * `stock_batches.warehouse_id`, so 127 can no longer run on a current schema.
+ * It runs before 136 for every install, so no live database reaches this state.
+ * The S-6 guarantee is kept by the idempotent mirror repair (132), which is what
+ * this spec now replays.
  *
  * The report: 127 sets `stock_balances.quantity_physical` to
  * SUM(stock_batches.quantity_remaining), `quantity_reserved` to 0, and
@@ -36,9 +42,12 @@ function runMigrationFile(name: string): void {
   db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', name), 'utf8'));
 }
 
-/** The upgrade sequence a build with S-6's fix runs, in boot order. */
+/**
+ * The repair a build with S-6's fix runs. 132 rebuilds the mirror from the
+ * bins, so it is safe to replay on a live database. 127 is not replayable
+ * after 136, and it has already run before 136 on every install.
+ */
 function runUpgrade(): void {
-  runMigrationFile('127_backfill_batch_stock_by_location.sql');
   runMigrationFile('132_stock_balance_mirror_from_bins.sql');
 }
 
@@ -64,7 +73,7 @@ function bin(batchId: number, locationId: number): {
   };
 }
 
-describe('S-6: migration 127 preserves a live reservation', () => {
+describe('S-6: the mirror repair preserves a live reservation', () => {
   let itemId = 0;
   let warehouseId = 0;
   let batchId = 0;
@@ -101,7 +110,7 @@ describe('S-6: migration 127 preserves a live reservation', () => {
     }, db);
   });
 
-  it('the pre-127 state really holds a live reservation (fixture sanity)', () => {
+  it('the pre-repair state really holds a live reservation (fixture sanity)', () => {
     expect(bin(batchId, locationId).quantity_reserved).toBe(4);
     expect(bin(batchId, locationId).quantity_available).toBe(6);
     const m = mirror(itemId, warehouseId);
