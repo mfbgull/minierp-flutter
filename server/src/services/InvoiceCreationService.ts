@@ -11,6 +11,7 @@ import { claimIdempotencyKey, findIdempotencyRecord, findIdempotencyWarnings } f
 import { generateDocNo } from '../utils/sequence';
 import { BusinessRuleError } from '../utils/businessRuleError';
 import { recordLedgerCreditDraws, recordStoreCreditDraws } from './storeCreditOwnership';
+import type { InvoiceStatus } from '../types';
 import type {
   InvoiceCreationInput,
   InvoiceCreationItemResult,
@@ -52,6 +53,31 @@ export class InvoiceCreationIdempotencyError extends Error {
     this.name = 'InvoiceCreationIdempotencyError';
   }
 }
+
+/** What `prepareDraft` decides before the transaction opens. */
+type InvoiceDraft = {
+  readonly totalAmount: number;
+  readonly legs: readonly InvoiceCreationPayment[];
+  readonly creditOffset: number;
+  readonly paidAmount: number;
+  readonly balanceAmount: number;
+  readonly status: InvoiceStatus;
+  readonly dueDate: string | null | undefined;
+};
+
+type LineConsumptions = Array<{
+  itemId: number;
+  consumption: Array<{ batchId: number | null; consumed: number }>;
+}>;
+
+/** What `consumeInvoiceItems` hands back to the transaction. */
+type ConsumedInvoiceItems = {
+  itemResults: InvoiceCreationItemResult[];
+  consumptions: LineConsumptions;
+  cogsAmount: number;
+  warnings: string[];
+  backdatedBeforeReceipt: boolean;
+};
 
 type ExistingInvoiceRow = {
   id: number;
@@ -134,6 +160,19 @@ export class InvoiceCreationService {
   constructor(private readonly db: Database.Database) {}
 
   create(input: InvoiceCreationInput): InvoiceCreationResult {
+    const draft = this.prepareDraft(input);
+    const transaction = this.db.transaction((): InvoiceCreationResult =>
+      this.createInTransaction(input, draft),
+    );
+    return transaction();
+  }
+
+  /**
+   * Everything the write path needs, decided before a transaction opens:
+   * validation, line totals, payment legs, the credit bound and the due date.
+   * A refusal here writes nothing, because nothing has started yet.
+   */
+  private prepareDraft(input: InvoiceCreationInput): InvoiceDraft {
     validateInput(input);
 
     const totalAmount = computeInvoiceGrandTotal([...input.items], {
@@ -160,95 +199,136 @@ export class InvoiceCreationService {
       ? resolveDueDate(this.db, input.customerId, input.invoiceDate)
       : input.dueDate;
 
-    const transaction = this.db.transaction((): InvoiceCreationResult => {
-      // The closed-period rule is the stronger and more specific one, and it
-      // must keep precedence: a date inside a closed period is rejected as
-      // such even when it is also retroactive, otherwise the user is told
-      // about FIFO ordering when the real blocker is that the period is shut.
-      AccountingService.assertPeriodNotClosed(
-        this.db, input.invoiceDate, `Invoice dated ${input.invoiceDate}`,
+    return { totalAmount, legs, creditOffset, paidAmount, balanceAmount, status, dueDate };
+  }
+
+  /**
+   * The one write path for every invoice surface. The steps run in this order
+   * on purpose, and all of them share the caller's transaction: replay,
+   * references, invoice row, stock, GL, payment legs, credit offset, tail.
+   */
+  private createInTransaction(input: InvoiceCreationInput, draft: InvoiceDraft): InvoiceCreationResult {
+    // The closed-period rule is the stronger and more specific one, and it
+    // must keep precedence: a date inside a closed period is rejected as
+    // such even when it is also retroactive, otherwise the user is told
+    // about FIFO ordering when the real blocker is that the period is shut.
+    AccountingService.assertPeriodNotClosed(
+      this.db, input.invoiceDate, `Invoice dated ${input.invoiceDate}`,
+    );
+
+    const replay = this.replayInvoice(input);
+    if (replay) return replay;
+
+    this.assertReferencesExist(input);
+    this.assertCreditOffset(input, draft.creditOffset);
+
+    const invoiceNo = input.invoiceNo || generateDocNo(this.db, 'INV', 5);
+    const invoiceId = InvoiceModel.createInvoice(this.db, {
+      invoice_no: invoiceNo,
+      customer_id: input.customerId,
+      customer_name: input.customerName,
+      so_id: input.soId,
+      source_type: input.source,
+      quotation_id: input.quotationId,
+      invoice_date: input.invoiceDate,
+      due_date: draft.dueDate ?? undefined,
+      status: draft.status,
+      total_amount: draft.totalAmount,
+      paid_amount: draft.paidAmount,
+      balance_amount: draft.balanceAmount,
+      credit_offset: draft.creditOffset,
+      notes: input.notes,
+      terms: input.terms,
+      discount_scope: input.discountScope,
+      discount_type: input.discountType,
+      discount_value: input.discountValue,
+      items: input.items.map((item) => ({
+        item_id: item.item_id,
+        quantity: item.quantity,
+        unit_price: item.unit_price,
+        tax_rate: item.tax_rate,
+        discount_type: item.discount_type,
+        discount_value: item.discount_value,
+        amount: item.amount,
+      })),
+    }, input.userId);
+
+    const lineWarehouses = this.resolveLineWarehouses(input.items, input.warehouseId);
+    const consumed = this.consumeInvoiceItems(invoiceId, invoiceNo, input, lineWarehouses);
+    if (consumed.backdatedBeforeReceipt) {
+      // ACCT-006: mark the invoice so the Backdated sales exception report
+      // can list the population.
+      this.db.prepare('UPDATE invoices SET backdated_before_receipt = 1 WHERE id = ?').run(invoiceId);
+    }
+
+    this.postInvoiceAccounting(input, draft.totalAmount, invoiceId, invoiceNo, consumed);
+    const { paymentId, paymentNo } = this.recordPaymentLegs(draft.legs, invoiceId, input);
+    this.applyCreditOffset(input, { invoiceId, invoiceNo }, draft.creditOffset);
+    this.finishInvoice(input, invoiceId, invoiceNo, consumed.warnings);
+
+    return {
+      invoiceId,
+      invoiceNo,
+      totalAmount: draft.totalAmount,
+      paidAmount: draft.paidAmount,
+      balanceAmount: draft.balanceAmount,
+      taxAmount: InvoiceModel.getInvoiceTaxTotal(this.db, invoiceId),
+      cogsAmount: parseCurrency(consumed.cogsAmount),
+      paymentId,
+      paymentNo,
+      replayed: false,
+      items: consumed.itemResults,
+      warnings: consumed.warnings,
+    };
+  }
+
+  /** The customer and every line item must exist before any row is written. */
+  private assertReferencesExist(input: InvoiceCreationInput): void {
+    if (!this.db.prepare('SELECT id FROM customers WHERE id = ?').get(input.customerId)) {
+      throw new BusinessRuleError(404, `Customer ${input.customerId} not found`);
+    }
+    const itemIds = [...new Set(input.items.map(item => item.item_id))];
+    const foundItems = this.db.prepare<[string], { id: number }>(
+      'SELECT id FROM items WHERE id IN (SELECT value FROM json_each(?))',
+    ).all(JSON.stringify(itemIds));
+    const foundIds = new Set(foundItems.map(item => item.id));
+    const missingId = itemIds.find(id => !foundIds.has(id));
+    if (missingId !== undefined) throw new BusinessRuleError(404, `Item ${missingId} not found`);
+  }
+
+  /** Customer ledger, GL and COGS for the invoice that was just written. */
+  private postInvoiceAccounting(
+    input: InvoiceCreationInput,
+    totalAmount: number,
+    invoiceId: number,
+    invoiceNo: string,
+    consumed: ConsumedInvoiceItems,
+  ): void {
+    InvoiceModel.denormalizeExpiryInfo(invoiceId, consumed.consumptions, this.db);
+    InvoiceModel.createLedgerEntry(this.db, input.customerId, 'INVOICE', invoiceNo, input.invoiceDate, totalAmount, 0, `Invoice ${invoiceNo}`);
+    AccountingService.postInvoiceEntry(this.db, { invoiceId, invoiceNo, totalAmount, invoiceDate: input.invoiceDate, userId: input.userId, taxAmount: InvoiceModel.getInvoiceTaxTotal(this.db, invoiceId) });
+    if (consumed.cogsAmount > 0) AccountingService.postCOGSEntry(this.db, { invoiceId, invoiceNo, cogsAmount: parseCurrency(consumed.cogsAmount), invoiceDate: input.invoiceDate, userId: input.userId });
+  }
+
+  /** Tail of the transaction: caller hook, ledger rebuild, draft, idempotency. */
+  private finishInvoice(
+    input: InvoiceCreationInput,
+    invoiceId: number,
+    invoiceNo: string,
+    warnings: string[],
+  ): void {
+    if (input.afterCreate) input.afterCreate(invoiceId, invoiceNo);
+    ledgerUtils.rebuildLedgerBalances(input.customerId, this.db);
+    ledgerUtils.recalcCustomerBalanceFromLedger(input.customerId, this.db);
+    if (input.draftId) this.db.prepare('DELETE FROM invoice_drafts WHERE id = ?').run(input.draftId);
+    if (input.idempotency) {
+      // BUG-013 R1/R2: record the warnings with the key inside the same
+      // transaction, so a retry of a LOST response returns the same notices
+      // the first caller was sent instead of an empty list.
+      claimIdempotencyKey(
+        this.db, input.idempotency.scope, input.idempotency.key, input.idempotency.hash, invoiceId, warnings,
       );
-
-      const replay = this.replayInvoice(input);
-      if (replay) return replay;
-
-      if (!this.db.prepare('SELECT id FROM customers WHERE id = ?').get(input.customerId)) {
-        throw new BusinessRuleError(404, `Customer ${input.customerId} not found`);
-      }
-      const itemIds = [...new Set(input.items.map(item => item.item_id))];
-      const foundItems = this.db.prepare<[string], { id: number }>(
-        'SELECT id FROM items WHERE id IN (SELECT value FROM json_each(?))',
-      ).all(JSON.stringify(itemIds));
-      const foundIds = new Set(foundItems.map(item => item.id));
-      const missingId = itemIds.find(id => !foundIds.has(id));
-      if (missingId !== undefined) throw new BusinessRuleError(404, `Item ${missingId} not found`);
-
-      this.assertCreditOffset(input, creditOffset);
-
-      const invoiceNo = input.invoiceNo || generateDocNo(this.db, 'INV', 5);
-      const invoiceId = InvoiceModel.createInvoice(this.db, {
-        invoice_no: invoiceNo,
-        customer_id: input.customerId,
-        customer_name: input.customerName,
-        so_id: input.soId,
-        source_type: input.source,
-        quotation_id: input.quotationId,
-        invoice_date: input.invoiceDate,
-        due_date: dueDate ?? undefined,
-        status,
-        total_amount: totalAmount,
-        paid_amount: paidAmount,
-        balance_amount: balanceAmount,
-        credit_offset: creditOffset,
-        notes: input.notes,
-        terms: input.terms,
-        discount_scope: input.discountScope,
-        discount_type: input.discountType,
-        discount_value: input.discountValue,
-        items: input.items.map((item) => ({
-          item_id: item.item_id,
-          quantity: item.quantity,
-          unit_price: item.unit_price,
-          tax_rate: item.tax_rate,
-          discount_type: item.discount_type,
-          discount_value: item.discount_value,
-          amount: item.amount,
-        })),
-      }, input.userId);
-
-      const lineWarehouses = this.resolveLineWarehouses(input.items, input.warehouseId);
-
-      const { itemResults, consumptions, cogsAmount, warnings, backdatedBeforeReceipt } =
-        this.consumeInvoiceItems(invoiceId, invoiceNo, input, lineWarehouses);
-      if (backdatedBeforeReceipt) {
-        // ACCT-006: mark the invoice so the Backdated sales exception report
-        // can list the population.
-        this.db.prepare('UPDATE invoices SET backdated_before_receipt = 1 WHERE id = ?').run(invoiceId);
-      }
-
-      InvoiceModel.denormalizeExpiryInfo(invoiceId, consumptions, this.db);
-      InvoiceModel.createLedgerEntry(this.db, input.customerId, 'INVOICE', invoiceNo, input.invoiceDate, totalAmount, 0, `Invoice ${invoiceNo}`);
-      AccountingService.postInvoiceEntry(this.db, { invoiceId, invoiceNo, totalAmount, invoiceDate: input.invoiceDate, userId: input.userId, taxAmount: InvoiceModel.getInvoiceTaxTotal(this.db, invoiceId) });
-      if (cogsAmount > 0) AccountingService.postCOGSEntry(this.db, { invoiceId, invoiceNo, cogsAmount: parseCurrency(cogsAmount), invoiceDate: input.invoiceDate, userId: input.userId });
-
-      const { paymentId, paymentNo } = this.recordPaymentLegs(legs, invoiceId, input);
-      this.applyCreditOffset(input, { invoiceId, invoiceNo }, creditOffset);
-      if (input.afterCreate) input.afterCreate(invoiceId, invoiceNo);
-      ledgerUtils.rebuildLedgerBalances(input.customerId, this.db);
-      ledgerUtils.recalcCustomerBalanceFromLedger(input.customerId, this.db);
-      if (input.draftId) this.db.prepare('DELETE FROM invoice_drafts WHERE id = ?').run(input.draftId);
-      if (input.idempotency) {
-        // BUG-013 R1/R2: record the warnings with the key inside the same
-        // transaction, so a retry of a LOST response returns the same notices
-        // the first caller was sent instead of an empty list.
-        claimIdempotencyKey(
-          this.db, input.idempotency.scope, input.idempotency.key, input.idempotency.hash, invoiceId, warnings,
-        );
-      }
-      return { invoiceId, invoiceNo, totalAmount, paidAmount, balanceAmount, taxAmount: InvoiceModel.getInvoiceTaxTotal(this.db, invoiceId), cogsAmount: parseCurrency(cogsAmount), paymentId, paymentNo, replayed: false, items: itemResults, warnings };
-    });
-
-    return transaction();
+    }
   }
 
   /**
@@ -279,15 +359,9 @@ export class InvoiceCreationService {
     invoiceNo: string,
     input: InvoiceCreationInput,
     lineWarehouses: Array<{ itemId: number; warehouseId: number }>
-  ): {
-    itemResults: InvoiceCreationItemResult[];
-    consumptions: Array<{ itemId: number; consumption: Array<{ batchId: number | null; consumed: number }> }>;
-    cogsAmount: number;
-    warnings: string[];
-    backdatedBeforeReceipt: boolean;
-  } {
+  ): ConsumedInvoiceItems {
     const itemResults: InvoiceCreationItemResult[] = [];
-    const consumptions: Array<{ itemId: number; consumption: Array<{ batchId: number | null; consumed: number }> }> = [];
+    const consumptions: LineConsumptions = [];
     const warnings: string[] = [];
     let cogsAmount = 0;
     let backdatedBeforeReceipt = false;

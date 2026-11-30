@@ -148,4 +148,56 @@ describe('InvoiceCreationService', () => {
     expect(db.prepare('SELECT current_balance,credit_balance FROM customers WHERE id=?').get(cashCustomerId)).toEqual({ current_balance: 100, credit_balance: 0 });
     expect(db.prepare("SELECT remaining_amount,consumed_amount FROM customer_credit_sources WHERE customer_id=? AND kind='UNAPPLIED_CASH'").get(cashCustomerId)).toEqual({ remaining_amount: 500, consumed_amount: 0 });
   });
+
+  // Characterization before refactoring the transaction: a refusal on a later
+  // line must undo everything the earlier lines already wrote.
+  it('rolls the whole transaction back when a later line refuses', () => {
+    const service = new InvoiceCreationService(db);
+    const snapshot = () => ({
+      invoices: (db.prepare('SELECT COUNT(*) AS c FROM invoices WHERE customer_id = ?').get(customerId) as { c: number }).c,
+      invoiceItems: (db.prepare('SELECT COUNT(*) AS c FROM invoice_items').get() as { c: number }).c,
+      movements: (db.prepare('SELECT COUNT(*) AS c FROM stock_movements').get() as { c: number }).c,
+      ledger: (db.prepare('SELECT COUNT(*) AS c FROM customer_ledger WHERE customer_id = ?').get(customerId) as { c: number }).c,
+      journal: (db.prepare('SELECT COUNT(*) AS c FROM journal_lines').get() as { c: number }).c,
+      physical: Number((db.prepare('SELECT quantity_physical AS q FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+        .get(itemId, warehouseId) as { q: number }).q),
+      batchTotal: Number((db.prepare('SELECT COALESCE(SUM(quantity_remaining), 0) AS q FROM stock_batches WHERE item_id = ?')
+        .get(itemId) as { q: number }).q),
+    });
+    const before = snapshot();
+
+    // Line 1 is valid and would consume stock and write GL. Line 2 names a
+    // reservation that does not exist, so the service refuses after line 1.
+    expect(() => service.create(input({
+      items: [
+        { item_id: itemId, quantity: 1, unit_price: 50, tax_rate: 0 },
+        { item_id: itemId, quantity: 1, unit_price: 50, tax_rate: 0, reservation_id: 999999 },
+      ],
+    }))).toThrow(/Reservation 999999 is not active or does not exist/);
+
+    expect(snapshot()).toEqual(before);
+  });
+
+  it('a replay echoes the stored invoice and does not consume stock again', () => {
+    const service = new InvoiceCreationService(db);
+    const request = input({
+      payments: [{ amount: 40, payment_method: 'Cash' }],
+      idempotency: { scope: 'invoice_create_test', key: 'service-test-key-002', hash: 'hash-002' },
+    });
+
+    const first = service.create(request);
+    const physicalAfterFirst = Number((db.prepare('SELECT quantity_physical AS q FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+      .get(itemId, warehouseId) as { q: number }).q);
+    const invoicesAfterFirst = Number((db.prepare('SELECT COUNT(*) AS c FROM invoices WHERE customer_id = ?').get(customerId) as { c: number }).c);
+    const second = service.create(request);
+
+    expect(second.replayed).toBe(true);
+    expect(second.invoiceId).toBe(first.invoiceId);
+    expect(second.totalAmount).toBe(first.totalAmount);
+    expect(second.paidAmount).toBe(40);
+    expect(second.balanceAmount).toBe(first.totalAmount - 40);
+    expect(Number((db.prepare('SELECT quantity_physical AS q FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+      .get(itemId, warehouseId) as { q: number }).q)).toBe(physicalAfterFirst);
+    expect(Number((db.prepare('SELECT COUNT(*) AS c FROM invoices WHERE customer_id = ?').get(customerId) as { c: number }).c)).toBe(invoicesAfterFirst);
+  });
 });

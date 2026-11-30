@@ -873,15 +873,12 @@ normally on CI, so local coverage is not CI-equivalent and never can be by
 hand. Saving a baseline from it **shrank** the baseline from 102 files to 35 —
 which would have made CI fail on 79 files that the commit removed. The repo
 rule stands: baseline the legacy backlog, gate only on what is new, and do not
-manufacture a baseline remotely.
-
-**Follow-up refactor targets (deferred, not this PR).** Two of the three
-worst inherited hot spots still have no refactor:
+**Follow-up refactor targets (deferred, not this PR).** One of the three
+worst inherited hot spots still has no refactor:
 
 | Function | Where | Why it is a target |
 |---|---|---|
 | `SupplierRefundClaim.create` / `.writeOff` | `server/src/models/SupplierRefundClaim.ts` | Claim lifecycle plus GL posting in one method each |
-| `InvoiceCreationService.transaction` | `server/src/services/InvoiceCreationService.ts` | Shared write path for every invoice surface |
 
 **Landed: `consumeFromOldestBatches` (#28).** The allocator is now a short
 date guard plus one location-first call. The refactor removed the dead
@@ -896,15 +893,22 @@ fallback was provably unreachable: it required a batch in the warehouse but
 its own query required a bin there, so its rows were always empty. All 307
 suites and 2500 tests pass.
 
-Each has direct edge-case tests, so a refactor can be done safely later:
-`SupplierRefundClaim.create`/`writeOff` cover excess-above-remaining and the
-Rs 1,000 role gate in `supplierRefundClaims.test.ts`;
-`InvoiceCreationService.transaction` covers replay, backdate re-foot and
-unapplied-cash in `invoiceCreationService.test.ts`; `consumeFromOldestBatches`
-is exercised in `models.test.ts` and `batchLocations.test.ts`. Refactor is a
-separate change.
+**Landed: `InvoiceCreationService.transaction` (#34).** `create()` is now
+`prepareDraft` plus one transaction call. The write body became five named
+steps in the original order — closed-period guard, replay, references,
+invoice row, stock, GL, payment legs, credit offset, tail — each of which
+reads on its own. Nothing was reordered: the closed-period rule still wins
+over the backdated case, and replay still returns before any write. Two
+characterization tests were added first, because neither edge had one: a
+refusal on the second line rolls back the invoice, lines, movements,
+customer ledger and GL the first line already wrote, and a replayed request
+echoes the stored total, paid and balance figures without consuming stock
+again. All 307 suites and 2502 tests pass.
 
-**Hard rule.** Save a fallow baseline only from a CI-equivalent run — that is,
+`SupplierRefundClaim.create`/`writeOff` still has direct edge-case tests —
+excess-above-remaining and the Rs 1,000 role gate in
+`supplierRefundClaims.test.ts` — so a refactor there can be done safely
+later, as a separate change.
 from the coverage file CI itself produces. Never save a baseline from local
 coverage. `server/coverage/coverage-final.json` is gitignored: a local file
 encodes a different profile, and a baseline saved from it silently changes
