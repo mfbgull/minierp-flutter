@@ -919,6 +919,33 @@ no supplier ledger row, no log), a write-off posts on its own
 `write_off_date` rather than the claim date, and a cancelled claim cannot be
 written off at the model level.
 
+**Landed: `invoiceController.updateInvoice` (#53).** The route is now five
+steps in the original order, all still inside the one `db.transaction`:
+`prepareInvoiceEdit` (return and period guards, credit check, totals,
+payments, invoice row), `reverseAndReopenStock` (old lines and their
+reservations, stock reversal, reopen or release), `assertReservationBudget`
+(unknown ids, the collapse rule, the per-reservation budget, stranded
+releases), `rewriteEditedLines` (delete, consume, COGS) and
+`repostEditedAccounting` plus `finishEditedInvoice` (void and re-post, both
+customer balances, status). The reservation loop became
+`buildContinuationContext`, `planContinuations`, `decideContinuation`,
+`assertLegacyContinuationIsUnambiguous` and `legacyContinuation`; the budget
+became `collectReservationClaims`, `readReservationBudget`,
+`spendBudgetOnLines` and `releaseStrandedReservations`. The worst function
+in the backlog is now 95 lines at cyclomatic 7 and cognitive 4, down from 453
+lines at cyclomatic 77 and cognitive 104.
+
+**Found while testing #53.** One characterization test was written first: an
+edit that deletes a payment and then asks for more stock than exists returns
+400 and leaves the invoice row, the lines, the payment, the customer ledger,
+the journal and the physical stock exactly as they were. A second test showed
+a separate defect: an edit never moved the customer ledger, so AR drifted from
+the invoice total while the GL stayed correct. **Fixed 2026-11-30:** an invoice
+edit now reverses its old `INVOICE` ledger row and appends a new row whenever
+the customer, invoice number, date, or total changes. Payment and credit rows
+remain untouched, and the existing transaction makes the correction atomic.
+Issue #56 tracks this correction.
+
 **Hard rule.** Save a fallow baseline only from a CI-equivalent run — that is,
 from the coverage file CI itself produces. Never save a baseline from local
 coverage. `server/coverage/coverage-final.json` is gitignored: a local file

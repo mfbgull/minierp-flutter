@@ -545,6 +545,673 @@ function recordUpdatedInvoicePayment(payment: PaymentDTO, context: { invoiceId: 
   });
 }
 
+type InvoiceEditLine = {
+  id: number;
+  item_id: number;
+  quantity: number;
+  unit_price: number;
+  reservation_id?: number | null;
+};
+
+type InvoiceLineBinDraws = Map<number, Array<{ batch_id: number; location_id: number; quantity: number }>>;
+
+/** The edit body, normalised from the route payload (#53). */
+interface InvoiceEditBody {
+  invoiceNo?: string;
+  customerId: number;
+  invoiceDate: string;
+  dueDate: string;
+  status?: InvoiceStatus;
+  discountScope?: string;
+  discountType?: string;
+  discountValue?: number;
+  items: InvoiceItemDTO[];
+  notes?: string;
+  terms?: string;
+  totalAmount?: number | string;
+  deletedPayments?: number[];
+  recordPayment?: boolean;
+  payment?: PaymentDTO;
+  creditOffset?: number | string;
+}
+
+/** Everything the edit steps share. Filled in by the steps, in order. */
+interface InvoiceEditPlan {
+  invoiceId: number;
+  userId: number;
+  body: InvoiceEditBody;
+  originalInvoice: NonNullable<ReturnType<typeof InvoiceModel.getById>>;
+  invoiceNo: string;
+  totalAmount: number;
+  appliedCredit: number;
+  oldItems: InvoiceEditLine[];
+  oldDraws: InvoiceLineBinDraws;
+  oldById: Map<number, InvoiceEditLine>;
+  reservationById: Map<number, StockReservation>;
+  reservationsByItem: Map<number, StockReservation[]>;
+  releasedIds: Set<number>;
+}
+
+/**
+ * Step 1 (#53): guards, totals and payments, then write the new invoice row.
+ * Runs inside the caller's transaction, so every check below is protected by
+ * the same rollback as the stock and GL writes that follow.
+ */
+function prepareInvoiceEdit(input: {
+  invoiceId: number;
+  userId: number;
+  req: AuthRequest;
+  body: InvoiceEditBody;
+}): InvoiceEditPlan {
+  const { invoiceId, userId, req, body } = input;
+
+  // Re-read invoice INSIDE transaction for fresh data
+  const originalInvoice = InvoiceModel.getById(invoiceId, db);
+  if (!originalInvoice) throw new Error('Invoice not found');
+
+  if (InvoiceReturnModel.hasRecordedReturnForInvoice(db, invoiceId)) {
+    // invoice_return_items.invoice_item_id has no ON DELETE cascade, and this
+    // edit deletes and recreates the line rows. Refuse before any line, stock,
+    // reservation or accounting write. Any recorded return line blocks the
+    // edit, partial or full; a voided return keeps its rows, so it blocks too.
+    throw new BusinessRuleError(409,
+      'This invoice cannot be edited after a return has been recorded.');
+  }
+
+  AccountingService.assertPeriodNotClosed(db, originalInvoice.invoice_date, `Invoice ${originalInvoice.invoice_no}`);
+
+  // The Flutter form re-sends the invoice's existing credit_offset on every
+  // edit, so an unchanged value must stay acceptable. A changed one cannot be
+  // honoured here - it would need a partial reversal of the posted offset
+  // entry - and silently ignoring it would leave the user believing credit was
+  // applied when it was not.
+  const appliedCredit = parseCurrency(originalInvoice.credit_offset || 0);
+  assertCreditOffsetUnchanged(body.creditOffset, appliedCredit);
+
+  const totalAmount = resolveEditedTotal(body, originalInvoice);
+  const invoiceNo = body.invoiceNo || originalInvoice.invoice_no;
+
+  applyEditedPayments(req, body, originalInvoice, invoiceId, invoiceNo, totalAmount, userId);
+
+  const { totalPaid, balanceAmount, status } = resolveEditedAmounts(
+    originalInvoice, invoiceId, totalAmount, body.status, appliedCredit);
+
+  // Keep the append-only customer ledger aligned with the edited invoice.
+  // Reverse only the invoice's own AR row; payment and credit rows remain live.
+  const invoiceLedgerChanged = originalInvoice.customer_id !== body.customerId
+    || parseCurrency(originalInvoice.total_amount) !== totalAmount
+    || originalInvoice.invoice_date !== body.invoiceDate
+    || originalInvoice.invoice_no !== invoiceNo;
+  if (invoiceLedgerChanged) {
+    InvoiceModel.deleteLedgerEntryByReference(db, originalInvoice.invoice_no, originalInvoice.customer_id);
+    InvoiceModel.createLedgerEntry(
+      db,
+      body.customerId,
+      'INVOICE',
+      invoiceNo,
+      body.invoiceDate,
+      totalAmount,
+      0,
+      `Invoice ${invoiceNo} updated`,
+    );
+    ledgerUtils.rebuildLedgerBalances(body.customerId);
+  }
+
+  InvoiceModel.updateInvoice(db, invoiceId, {
+    invoice_no: invoiceNo,
+    customer_id: body.customerId,
+    invoice_date: body.invoiceDate,
+    due_date: body.dueDate,
+    status,
+    total_amount: totalAmount,
+    paid_amount: totalPaid,
+    balance_amount: balanceAmount,
+    notes: body.notes,
+    discount_scope: body.discountScope,
+    discount_type: body.discountType,
+    discount_value: body.discountValue,
+    terms: body.terms,
+  });
+
+  return {
+    invoiceId,
+    userId,
+    body,
+    originalInvoice,
+    invoiceNo,
+    totalAmount,
+    appliedCredit,
+    oldItems: [],
+    oldDraws: new Map(),
+    oldById: new Map(),
+    reservationById: new Map(),
+    reservationsByItem: new Map(),
+    releasedIds: new Set(),
+  };
+}
+
+/** ACC-18 interim: server-authoritative totals on update too. */
+function resolveEditedTotal(
+  body: InvoiceEditBody,
+  originalInvoice: NonNullable<ReturnType<typeof InvoiceModel.getById>>,
+): number {
+  const computedTotal = computeInvoiceGrandTotal(body.items, {
+    discount_scope: body.discountScope,
+    discount_type: body.discountType,
+    discount_value: body.discountValue,
+  });
+
+  // SALES-005: the void-then-repost below has no floor. postInvoiceEntry
+  // returns null when the total is non-positive, so editing a paid invoice's
+  // lines down to zero voided the original Dr 1100 / Cr 4000, posted nothing
+  // back, and left a bare Cr 1100 for a sale that no longer existed.
+  //
+  // The floor is NON-POSITIVE, not "below what was paid". Reducing a paid
+  // invoice's total while leaving the payment intact is legitimate (moneyPaths
+  // 9.3): the balance floors at 0 and the invoice stays 'Paid'. The failure is
+  // the case where nothing is posted back at all. The over-payment guard below
+  // only covers a payment supplied in THIS request.
+  const alreadyPaid = parseCurrency(PaymentModel.getTotalPaidByInvoiceId(db, originalInvoice.id));
+  if (alreadyPaid > 0 && computedTotal <= 0) {
+    throw new InvoiceCreationOffsetError(alreadyPaid, computedTotal);
+  }
+
+  if (body.totalAmount !== undefined && body.totalAmount !== null) {
+    const clientTotal = parseCurrency(body.totalAmount);
+    if (Math.abs(clientTotal - computedTotal) > 0.01) {
+      throw new TotalMismatchError(clientTotal, computedTotal);
+    }
+  }
+
+  return computedTotal;
+}
+
+/** PAY-01: drop removed payments, then record the one this request adds. */
+function applyEditedPayments(
+  req: AuthRequest,
+  body: InvoiceEditBody,
+  originalInvoice: NonNullable<ReturnType<typeof InvoiceModel.getById>>,
+  invoiceId: number,
+  invoiceNo: string,
+  totalAmount: number,
+  userId: number,
+): void {
+  applyDeletedInvoicePayments(db, req, invoiceId, originalInvoice, body.deletedPayments, userId);
+
+  // Rebuild running balances after deleting payment ledger entries
+  ledgerUtils.rebuildLedgerBalances(body.customerId);
+
+  if (body.recordPayment && body.payment && parseCurrency(body.payment.amount) > 0) {
+    recordUpdatedInvoicePayment(body.payment, {
+      invoiceId,
+      parsedCustomerId: body.customerId,
+      resolvedInvoiceNo: invoiceNo,
+      originalInvoice,
+      totalAmountNum: totalAmount,
+      userId,
+    });
+  }
+}
+
+/**
+ * Recalculate paid/balance (accounting for returned_amount). Applied store
+ * credit counts toward paid, exactly as the create path does. Summing payments
+ * alone would wipe an applied credit off the invoice on any edit while its GL
+ * entry and the customer's decremented credit_balance both survive, so AR
+ * would silently drift upward by that amount.
+ */
+function resolveEditedAmounts(
+  originalInvoice: NonNullable<ReturnType<typeof InvoiceModel.getById>>,
+  invoiceId: number,
+  totalAmount: number,
+  requestedStatus: InvoiceStatus | undefined,
+  appliedCredit: number,
+): { totalPaid: number; balanceAmount: number; status: InvoiceStatus } {
+  const paidResult = PaymentModel.getTotalPaidByInvoiceId(db, invoiceId);
+  const totalPaid = addCurrency(parseCurrency(paidResult), appliedCredit);
+  const returnedAmt = parseCurrency(originalInvoice.returned_amount || 0);
+  const balanceAmount = Math.max(0, subtractCurrency(subtractCurrency(totalAmount, totalPaid), returnedAmt));
+  const status = resolveUpdatedInvoiceStatus(requestedStatus, balanceAmount, totalAmount, returnedAmt);
+  return { totalPaid, balanceAmount, status };
+}
+
+/**
+ * Step 2 (#53): reverse the old line stock and settle its reservations.
+ *
+ * The reservation decision must run BEFORE the stock reversal, because a line
+ * whose item CHANGED releases its hold instead of reopening it (NEW-2).
+ */
+function reverseAndReopenStock(plan: InvoiceEditPlan): void {
+  readOldLineState(plan);
+  assertSubmittedLineIdentity(plan);
+  const linesToReopen = planContinuations(plan);
+
+  InvoiceModel.reverseStockForItems(
+    db, plan.oldItems, plan.originalInvoice.invoice_no, plan.userId, 'INVOICE_UPDATE', undefined, plan.oldDraws);
+
+  // S-1: an edit reverses the sale, so it follows the same reservation rule as
+  // a cancel - reopen only when the source order is still active. Runs after
+  // the stock reversal, in the same transaction.
+  //
+  // Decision C: when the reopen is IMPOSSIBLE (a terminal sales order, or a
+  // reference that is not a sales order), the edit has taken the hold off a
+  // sale that is gone, so it must end the hold instead of leaving it as if the
+  // sale still existed. It is released by id - terminal, holding nothing.
+  const reopenable: InvoiceEditLine[] = [];
+  for (const old of linesToReopen) {
+    if (old.reservation_id != null && !StockReservationModel.canReopenById(old.reservation_id, db)) {
+      StockReservationModel.releaseById(db, old.reservation_id);
+      plan.releasedIds.add(old.reservation_id);
+      continue;
+    }
+    reopenable.push(old);
+  }
+  InvoiceModel.reopenReservationsForLines(db, reopenable, plan.oldDraws);
+}
+
+/** Read the old lines and the reservations that backed them, before any write. */
+function readOldLineState(plan: InvoiceEditPlan): void {
+  plan.oldItems = InvoiceModel.getInvoiceItemsForStockReverse(db, plan.invoiceId);
+  plan.oldDraws = InvoiceModel.readLineBinDraws(db, plan.oldItems);
+  for (const old of plan.oldItems) plan.oldById.set(old.id, old);
+
+  // MEDIUM-1 / NEW-1 / NEW-4: remember which reservation backed each old line
+  // BEFORE the rows are deleted. A map keyed by item_id is NOT enough (NEW-1):
+  // one invoice may carry two lines of the same item on DIFFERENT reservations.
+  // A per-item QUEUE is also not enough (NEW-4): it pairs by ARRAY POSITION, so
+  // reordering two same-item lines hands the larger line the smaller
+  // reservation. Keep an index by reservation id for the explicit case, and the
+  // queue as a fallback for a client that does not resend the link.
+  for (const old of plan.oldItems) {
+    if (!old.reservation_id) continue;
+    // A released reservation is never handed back to a new line.
+    const reservation = StockReservationModel.getById(old.reservation_id, db);
+    if (!reservation || reservation.status === 'RELEASED') continue;
+    plan.reservationById.set(reservation.id, reservation);
+    const queue = plan.reservationsByItem.get(old.item_id) ?? [];
+    queue.push(reservation);
+    plan.reservationsByItem.set(old.item_id, queue);
+  }
+}
+
+/** A submitted line id must name a line of THIS invoice, at most once. */
+function assertSubmittedLineIdentity(plan: InvoiceEditPlan): void {
+  const submittedIds = new Set<number>();
+  for (const item of plan.body.items) {
+    if (item.id == null) continue;
+    // The id must name a line of THIS invoice - otherwise a client could drive
+    // a release on someone else's line.
+    if (!plan.oldById.has(item.id)) {
+      throw new BusinessRuleError(409,
+        `Invoice line ${item.id} does not belong to invoice ${plan.invoiceNo}`);
+    }
+    if (submittedIds.has(item.id)) {
+      throw new BusinessRuleError(409,
+        `Invoice line ${item.id} is submitted more than once`);
+    }
+    submittedIds.add(item.id);
+  }
+}
+
+/**
+ * Indexed view of one edit's lines: the submitted lines, the old lines, and
+ * how many of each item sit on either side. Built once, read per old line.
+ */
+interface ContinuationContext {
+  items: InvoiceItemDTO[];
+  legacyMode: boolean;
+  itemByReservation: Map<number, InvoiceItemDTO>;
+  oldPerItem: Map<number, number>;
+  newPerItem: Map<number, number>;
+}
+
+/** Index the submitted and old lines once, before the per-line loop. */
+function buildContinuationContext(items: InvoiceItemDTO[], oldItems: InvoiceEditLine[]): ContinuationContext {
+  // reservation_id -> the submitted line that claims it. Only meaningful with
+  // an explicit link; it names the surviving line for a split.
+  const itemByReservation = new Map<number, InvoiceItemDTO>();
+  for (const item of items) {
+    if (item.reservation_id == null) continue;
+    if (!itemByReservation.has(item.reservation_id)) itemByReservation.set(item.reservation_id, item);
+  }
+
+  // A line is continued when the edit resubmits its id. With no ids at all (an
+  // older client) the edit must be unambiguous per item: exactly one old line
+  // and one submitted line for that item, both unreserved. Any other shape is
+  // refused rather than guessed.
+  const oldPerItem = new Map<number, number>();
+  const newPerItem = new Map<number, number>();
+  for (const old of oldItems) oldPerItem.set(old.item_id, (oldPerItem.get(old.item_id) ?? 0) + 1);
+  for (const item of items) newPerItem.set(item.item_id, (newPerItem.get(item.item_id) ?? 0) + 1);
+
+  return {
+    items,
+    legacyMode: !items.some((item) => item.id != null),
+    itemByReservation,
+    oldPerItem,
+    newPerItem,
+  };
+}
+
+/**
+ * Decide, per old line, whether it was continued, removed or changed.
+ * Releases the holds of item-changed lines and returns the lines to reopen.
+ *
+ * Identity is the submitted id of an existing line. Nothing weaker is safe:
+ * an array index shifts on any reorder or deletion (GLM HIGH on e390321a
+ * released r1 while the KEPT item-A line stayed unreserved), and comparing
+ * quantity or arrival order is the same guess that caused NEW-1 and NEW-4.
+ * When identity cannot be established the edit fails closed with 409.
+ */
+function planContinuations(plan: InvoiceEditPlan): InvoiceEditLine[] {
+  const context = buildContinuationContext(plan.body.items, plan.oldItems);
+
+  const linesToReopen: InvoiceEditLine[] = [];
+  for (const old of plan.oldItems) {
+    if (decideContinuation(context, old) === 'release') {
+      StockReservationModel.releaseById(db, old.reservation_id as number);
+      plan.releasedIds.add(old.reservation_id as number);
+      continue;
+    }
+    linesToReopen.push(old);
+  }
+  return linesToReopen;
+}
+
+/**
+ * Does this old line keep its hold (reopen) or lose it (release)? A line whose
+ * item CHANGED releases, because the hold no longer matches the sale. A removed
+ * line reopens, unless the edit hands its reservation to another line.
+ */
+function decideContinuation(context: ContinuationContext, old: InvoiceEditLine): 'release' | 'reopen' {
+  if (context.legacyMode) assertLegacyContinuationIsUnambiguous(context, old);
+
+  const continued = context.legacyMode
+    ? legacyContinuation(context, old)
+    : context.items.find((item) => item.id === old.id);
+
+  if (!continued) {
+    if (!context.legacyMode && old.reservation_id != null
+      && context.itemByReservation.get(old.reservation_id)) {
+      // The old line is gone, but another submitted line still names its
+      // reservation: reopening would hand the same hold to two sales.
+      throw new BusinessRuleError(409,
+        `Reservation ${old.reservation_id} is still claimed by another line but its own line was removed`);
+    }
+    return 'reopen';
+  }
+
+  return continued.item_id !== old.item_id && old.reservation_id ? 'release' : 'reopen';
+}
+
+/** Older client: no ids, so only a one-old/one-new shape has one answer. */
+function assertLegacyContinuationIsUnambiguous(context: ContinuationContext, old: InvoiceEditLine): void {
+  const ambiguity = old.reservation_id != null
+    ? (context.oldPerItem.get(old.item_id) ?? 0) > 1 || (context.newPerItem.get(old.item_id) ?? 0) > 1
+    : false;
+  if (ambiguity) {
+    throw new BusinessRuleError(409,
+      `Invoice contains more than one line for item ${old.item_id}; resend each line id to edit it`);
+  }
+}
+
+/**
+ * Older client: a line of another item that is the only submitted line of ITS
+ * item is the continuation of this one (an item change); otherwise this line
+ * was removed or resized.
+ */
+function legacyContinuation(context: ContinuationContext, old: InvoiceEditLine): InvoiceItemDTO | undefined {
+  return context.items.filter((item) => item.id == null && item.reservation_id == null
+    && (context.newPerItem.get(item.item_id) ?? 0) === 1)[0];
+}
+
+/**
+ * NEW-2 wire contract (PR #42): the edit form resends BOTH the line id and
+ * its reservation_id, and it KEEPS the old link on a line whose item changed
+ * - the client has no other way to say "this line still exists". The release
+ * above already voided that hold, so the resent link is void, not a claim on
+ * it. Only a line that still sells the reservation's item may budget it.
+ */
+function claimsReservation(plan: InvoiceEditPlan, item: InvoiceItemDTO): boolean {
+  if (item.reservation_id == null) return false;
+  if (item.id == null) return true;
+  const old = plan.oldById.get(item.id);
+  return old == null || old.item_id === item.item_id;
+}
+
+/**
+ * Step 3a (#53): check the reservation budget and release what no line takes.
+ * Runs BEFORE the old lines are deleted, because the budget needs the reopened
+ * rows in their current state.
+ */
+function assertReservationBudget(plan: InvoiceEditPlan): void {
+  const { wantedIds, unknown } = collectReservationClaims(plan);
+  if (unknown) {
+    // The line names a reservation this invoice never held - it would have to
+    // consume someone else's hold. Reject before any row changes.
+    throw new BusinessRuleError(409,
+      `Invoice line ${unknown.item_id}: reservation ${unknown.reservation_id} does not belong to this invoice`);
+  }
+
+  assertNoCollapsedReservation(plan);
+  spendReservationBudget(plan, wantedIds);
+}
+
+/** How many resulting lines claim each reservation, and the first unknown one. */
+function collectReservationClaims(
+  plan: InvoiceEditPlan,
+): { wantedIds: Map<number, number>; unknown?: InvoiceItemDTO } {
+  const wantedIds = new Map<number, number>();
+  let unknown: InvoiceItemDTO | undefined;
+  for (const item of plan.body.items) {
+    if (!claimsReservation(plan, item)) continue;
+    const reservationId = item.reservation_id as number;
+    wantedIds.set(reservationId, (wantedIds.get(reservationId) ?? 0) + 1);
+    if (!unknown && !plan.reservationById.has(reservationId)) unknown = item;
+  }
+  return { wantedIds, unknown };
+}
+
+/**
+ * Spend each reservation's live held quantity, then release whatever no line
+ * takes. Read the LIVE row, not the pre-reopen snapshot: a CONSUMED reservation
+ * had quantity_reserved = 0 until reopenReservationsForLines put it back.
+ */
+function spendReservationBudget(plan: InvoiceEditPlan, wantedIds: Map<number, number>): void {
+  const budget = readReservationBudget(wantedIds);
+  spendBudgetOnLines(plan, budget);
+  releaseStrandedReservations(budget);
+}
+
+function readReservationBudget(wantedIds: Map<number, number>): Map<number, number> {
+  const budget = new Map<number, number>();
+  for (const [id] of wantedIds) {
+    const row = StockReservationModel.getById(id, db);
+    if (row) budget.set(id, roundQty(Number(row.quantity_reserved)));
+  }
+  return budget;
+}
+
+/** A line asking for more than is left is a collapse that cannot be honoured. */
+function spendBudgetOnLines(plan: InvoiceEditPlan, budget: Map<number, number>): void {
+  for (const item of plan.body.items) {
+    if (!claimsReservation(plan, item)) continue;
+    const reservationId = item.reservation_id as number;
+    const left = budget.get(reservationId) ?? 0;
+    const want = roundQty(Number(item.quantity));
+    if (want > left) {
+      // Two reservations collapsed into one line lands here: the line names one
+      // reservation and asks for more than it holds.
+      throw new BusinessRuleError(409,
+        `Cannot collapse reservations into one line: reservation ${reservationId} holds ${left} but the line requests ${want}`);
+    }
+    budget.set(reservationId, roundQty(left - want));
+  }
+}
+
+/**
+ * Any reservation quantity no resulting line takes is stranded, so it is
+ * released - the same rule as an item change (NEW-2 Option 1), reached by
+ * resizing. Done BEFORE the lines are inserted so the consume calls below see
+ * the right remaining amounts, and it never releases what a line still needs.
+ */
+function releaseStrandedReservations(budget: Map<number, number>): void {
+  for (const [id, left] of budget) {
+    if (left <= 0) continue;
+    const live = StockReservationModel.getById(id, db);
+    if (!live || live.status !== 'ACTIVE') continue;
+    // Give back exactly the part no line takes; a line still needs the rest.
+    StockReservationModel.releaseById(db, id, left);
+  }
+}
+
+/**
+ * Line-count rule (audit/DECISIONS.md): one reservation may SPLIT across
+ * several resulting lines, but one line must never consume two distinct
+ * reservations. Count by durable reservation id, never by position - a line can
+ * be reordered, and after a split one reservation legitimately appears on
+ * several lines.
+ */
+function assertNoCollapsedReservation(plan: InvoiceEditPlan): void {
+  const items = plan.body.items;
+  const legacyMode = !items.some((item) => item.id != null);
+  const keptIds = new Set(items.map((item) => item.id));
+
+  const oldReservedPerItem = new Map<number, number>();
+  for (const old of plan.oldItems) {
+    if (old.reservation_id == null) continue;
+    oldReservedPerItem.set(old.item_id, (oldReservedPerItem.get(old.item_id) ?? 0) + 1);
+  }
+  const keptLinesPerItem = new Map<number, number>();
+  for (const item of items) {
+    keptLinesPerItem.set(item.item_id, (keptLinesPerItem.get(item.item_id) ?? 0) + 1);
+  }
+
+  for (const [itemId, reserved] of oldReservedPerItem) {
+    const kept = keptLinesPerItem.get(itemId) ?? 0;
+    // A line that CHANGED item is meant to lose its hold, so it is not a
+    // collapse. Count only old lines whose item is still this item.
+    const releasedByChange = plan.oldItems.filter((old) => old.item_id === itemId
+      && old.reservation_id != null
+      && plan.releasedIds.has(old.reservation_id)).length;
+    // A line DELETED by the edit also leaves the count, and its reservation
+    // correctly reopens - that is a removal, not a collapse. Only a client that
+    // sends ids can express a deletion; without them every old line "looks
+    // removed", which would fake a collapse.
+    const removedLines = legacyMode ? 0 : plan.oldItems.filter((old) => old.item_id === itemId
+      && old.reservation_id != null
+      && !items.some((item) => item.id === old.id)).length;
+    // A removed line is only harmless when nothing absorbs its quantity. If a
+    // surviving line of the same item grew past what the kept reservations
+    // hold, it is a collapse wearing a deletion's clothes. Compare against the
+    // reservations that SURVIVE the edit, so a plain quantity change on a kept
+    // line is never mistaken for a collapse.
+    const keptHeld = plan.oldItems
+      .filter((old) => old.item_id === itemId && old.reservation_id != null
+        && keptIds.has(old.id))
+      .reduce((sum, old) => sum + roundQty(Number(old.quantity)), 0);
+    const keptRequested = items
+      .filter((item) => item.item_id === itemId)
+      .reduce((sum, item) => sum + roundQty(Number(item.quantity)), 0);
+    const absorbed = removedLines > 0 && keptRequested > keptHeld;
+    if (kept + releasedByChange + removedLines < reserved || absorbed) {
+      throw new BusinessRuleError(409,
+        `Cannot collapse reservations into one line: item ${itemId} had ${reserved} reserved lines but the edit keeps ${kept}`);
+    }
+  }
+}
+
+/** Step 3b (#53): replace the line rows and consume stock for the new ones. */
+function rewriteEditedLines(plan: InvoiceEditPlan): number {
+  InvoiceModel.deleteInvoiceItems(db, plan.invoiceId);
+
+  const claimed = new Set<number>();
+  return consumeInvoiceItemsAndPostCogs(
+    db, plan.invoiceId, plan.body.items, plan.body.invoiceDate, plan.invoiceNo, plan.userId,
+    (item) => pickEditedLineReservation(plan, item, claimed),
+  );
+}
+
+/**
+ * NEW-4: an explicit reservation_id from the client is the only durable
+ * identity here - never infer it from position. This line must also BE that
+ * reservation's item, or the edit is really an item change (NEW-2).
+ * Line-count rule: one reservation MAY back several lines, so a reservation
+ * already taken is not a reason to skip it - the budget and the live bin rows
+ * keep the total exact.
+ */
+function pickEditedLineReservation(
+  plan: InvoiceEditPlan,
+  item: InvoiceItemDTO,
+  claimed: Set<number>,
+): StockReservation | undefined {
+  let captured: StockReservation | undefined;
+  if (item.reservation_id != null) {
+    const named = plan.reservationById.get(item.reservation_id);
+    if (named && named.item_id === item.item_id) captured = named;
+  }
+  if (!captured) {
+    // Fallback for a client that does not resend the link: take a reservation
+    // for the item that still has quantity left. Never take one this edit just
+    // released: it is terminal, and handing it out would undo the release.
+    captured = plan.reservationsByItem.get(item.item_id)
+      ?.find((r) => !claimed.has(r.id) && !plan.releasedIds.has(r.id));
+  }
+  if (!captured) return undefined;
+  claimed.add(captured.id);
+  // Re-read: the reopen above changed the status, and only a reservation it
+  // made ACTIVE can be taken again - a closed order stays unreserved.
+  const fresh = StockReservationModel.getById(captured.id, db);
+  return fresh?.status === 'ACTIVE' ? fresh : undefined;
+}
+
+/**
+ * Step 4 (#53): void the invoice's INVOICE + COGS lines and re-post them at the
+ * new amounts (ACC-08). The old lines stay in the audit trail; only voided = 0
+ * lines feed the reports.
+ */
+function repostEditedAccounting(plan: InvoiceEditPlan, updatedCogsTotal: number): void {
+  AccountingService.voidJournalLinesByReference(db, 'INVOICE', plan.invoiceId, {
+    voidedBy: plan.userId,
+    voidReason: `Invoice ${plan.invoiceNo} updated`,
+  });
+
+  // H3: posted tax must equal the STORED invoice tax - read it back from the
+  // invoice_items rows just re-inserted above instead of recomputing from gross
+  // (which ignored discounts + rounding).
+  const updatedTaxAmount = InvoiceModel.getInvoiceTaxTotal(db, plan.invoiceId);
+
+  AccountingService.postInvoiceEntry(db, {
+    invoiceId: plan.invoiceId,
+    invoiceNo: plan.invoiceNo,
+    totalAmount: plan.totalAmount,
+    invoiceDate: plan.body.invoiceDate,
+    userId: plan.userId,
+    taxAmount: updatedTaxAmount,
+  });
+
+  if (updatedCogsTotal > 0) {
+    AccountingService.postCOGSEntry(db, {
+      invoiceId: plan.invoiceId,
+      invoiceNo: plan.invoiceNo,
+      cogsAmount: parseCurrency(updatedCogsTotal),
+      invoiceDate: plan.body.invoiceDate,
+      userId: plan.userId,
+    });
+  }
+}
+
+/** Step 5 (#53): rebuild the customer balance, then refresh the invoice status. */
+function finishEditedInvoice(plan: InvoiceEditPlan): void {
+  // FIX #6: both customers must be rebuilt when the edit moves the invoice.
+  if (plan.originalInvoice.customer_id !== plan.body.customerId) {
+    ledgerUtils.recalcCustomerBalanceFromLedger(plan.originalInvoice.customer_id);
+  }
+  ledgerUtils.recalcCustomerBalanceFromLedger(plan.body.customerId);
+
+  updateInvoiceStatus(plan.invoiceId);
+}
+
 function updateInvoice(req: AuthRequest, res: Response): Response | void {
   try {
     const { id } = req.params;
@@ -599,458 +1266,32 @@ function updateInvoice(req: AuthRequest, res: Response): Response | void {
       return res.status(404).json({ error: 'Invoice not found' });
     }
 
+    const body: InvoiceEditBody = {
+      invoiceNo: invoice_no,
+      customerId: parsedCustomerId,
+      invoiceDate: invoice_date,
+      dueDate: due_date,
+      status,
+      discountScope: discount_scope,
+      discountType: discount_type,
+      discountValue: discount_value,
+      items,
+      notes,
+      terms,
+      totalAmount: total_amount,
+      deletedPayments: deleted_payments,
+      recordPayment: record_payment,
+      payment,
+      creditOffset: credit_offset,
+    };
+
     const transaction = db.transaction(() => {
-        // Re-read invoice INSIDE transaction for fresh data
-        const originalInvoice = InvoiceModel.getById(invoiceId, db);
-        if (!originalInvoice) throw new Error('Invoice not found');
-        // A recorded return references this invoice's line rows through
-        // invoice_return_items.invoice_item_id, which has no ON DELETE
-        // cascade. An edit deletes and recreates those rows, so the delete
-        // would fail with a FOREIGN KEY error (a 500) partway through the
-        // transaction. Refuse the whole edit up front, before any line,
-        // stock, reservation or accounting write. Any recorded return line
-        // blocks the edit, partial or full; a voided return keeps its rows,
-        // so its reference is still live and it blocks too.
-        if (InvoiceReturnModel.hasRecordedReturnForInvoice(db, invoiceId)) {
-          throw new BusinessRuleError(409,
-            'This invoice cannot be edited after a return has been recorded.');
-        }
-
-        AccountingService.assertPeriodNotClosed(db, originalInvoice.invoice_date, `Invoice ${originalInvoice.invoice_no}`);
-
-        // The Flutter form re-sends the invoice's existing credit_offset on
-        // every edit, so an unchanged value must stay acceptable. A changed
-        // one cannot be honoured here — it would need a partial reversal of
-        // the posted offset entry — and silently ignoring it would leave the
-        // user believing credit was applied when it was not.
-        const appliedCreditOnInvoice = parseCurrency(originalInvoice.credit_offset || 0);
-        assertCreditOffsetUnchanged(credit_offset, appliedCreditOnInvoice);
-
-        // ACC-18 interim: server-authoritative totals on update too.
-        const computedTotal = computeInvoiceGrandTotal(items, {
-          discount_scope,
-          discount_type,
-          discount_value,
-        });
-        const totalAmountNum = computedTotal;
-
-        // SALES-005: void-then-repost below has no floor. `postInvoiceEntry`
-        // returns null when the total is non-positive, so editing a paid
-        // invoice's lines down to zero voided the original Dr 1100 / Cr 4000,
-        // posted nothing back, and left a bare Cr 1100 for a sale that no
-        // longer existed — a credit balance on a debit-normal asset, with the
-        // trial balance still balanced so nothing alerted.
-        //
-        // The floor is NON-POSITIVE, not "below what was paid". Reducing a paid
-        // invoice's total while leaving the payment intact is legitimate and
-        // is covered by moneyPaths 9.3: the balance floors at 0 and the invoice
-        // stays 'Paid'. The failure is specifically the case where nothing is
-        // posted back at all.
-        //
-        // The existing over-payment guard below only covers a payment supplied
-        // in THIS request; it does not cover editing the lines of an invoice
-        // that already carries payments.
-        const alreadyPaid = parseCurrency(PaymentModel.getTotalPaidByInvoiceId(db, invoiceId));
-        if (alreadyPaid > 0 && totalAmountNum <= 0) {
-            throw new InvoiceCreationOffsetError(alreadyPaid, totalAmountNum);
-        }
-
-        if (total_amount !== undefined && total_amount !== null) {
-            const clientTotal = parseCurrency(total_amount);
-            if (Math.abs(clientTotal - computedTotal) > 0.01) {
-                throw new TotalMismatchError(clientTotal, computedTotal);
-            }
-        }
-
-        // Fallback to original invoice_no if not provided in request
-        const resolvedInvoiceNo = invoice_no || originalInvoice.invoice_no;
-
-        applyDeletedInvoicePayments(db, req, invoiceId, originalInvoice, deleted_payments, userId);
-
-        // Rebuild running balances after deleting payment ledger entries
-        ledgerUtils.rebuildLedgerBalances(parsedCustomerId);
-
-        if (record_payment && payment && parseCurrency(payment.amount) > 0) {
-          recordUpdatedInvoicePayment(payment, { invoiceId, parsedCustomerId, resolvedInvoiceNo, originalInvoice, totalAmountNum, userId });
-        }
-
-        // === Recalculate paid/balance (accounting for returned_amount) ===
-        const paidResult = PaymentModel.getTotalPaidByInvoiceId(db, invoiceId);
-
-        // Applied store credit counts toward paid, exactly as the create
-        // path does. Summing payments alone would wipe an applied credit
-        // off the invoice on any edit while its GL entry and the
-        // customer's decremented credit_balance both survive — AR would
-        // silently drift upward by that amount.
-        const totalPaid = addCurrency(parseCurrency(paidResult), appliedCreditOnInvoice);
-        const returnedAmt = parseCurrency(originalInvoice?.returned_amount || 0);
-        const newBalanceAmount = Math.max(0, subtractCurrency(subtractCurrency(totalAmountNum, totalPaid), returnedAmt));
-
-        const newStatus = resolveUpdatedInvoiceStatus(status, newBalanceAmount, totalAmountNum, returnedAmt);
-
-        // Update invoice record
-        InvoiceModel.updateInvoice(db, invoiceId, {
-            invoice_no: resolvedInvoiceNo,
-            customer_id: parsedCustomerId,
-            invoice_date,
-            due_date,
-            status: newStatus,
-            total_amount: totalAmountNum,
-            paid_amount: totalPaid,
-            balance_amount: newBalanceAmount,
-            notes,
-            discount_scope,
-            discount_type,
-            discount_value,
-            terms
-        });
-
-        // === FIX #4: Reverse old stock before inserting new items ===
-        const oldItems = InvoiceModel.getInvoiceItemsForStockReverse(db, invoiceId);
-        const oldDraws = InvoiceModel.readLineBinDraws(db, oldItems);
-        // MEDIUM-1 / NEW-1 / NEW-4: remember which reservation backed each old
-        // line BEFORE the rows are deleted. A map keyed by item_id is NOT
-        // enough (NEW-1): one invoice may carry two lines of the same item on
-        // DIFFERENT reservations. A per-item QUEUE is also not enough (NEW-4):
-        // it pairs by ARRAY POSITION, so reordering two same-item lines hands
-        // the larger line the smaller reservation - a 400 when the quantities
-        // differ, and a silent wrong link when they match. Keep both: an index
-        // by reservation id for the explicit case, and the queue as a fallback
-        // for a client that does not resend the link.
-        const reservationById = new Map<number, StockReservation>();
-        const reservationsByItem = new Map<number, StockReservation[]>();
-        for (const old of oldItems) {
-            if (!old.reservation_id) continue;
-            // A released reservation is never handed back to a new line.
-            const reservation = StockReservationModel.getById(old.reservation_id, db);
-            if (!reservation || reservation.status === 'RELEASED') continue;
-            reservationById.set(reservation.id, reservation);
-            const queue = reservationsByItem.get(old.item_id) ?? [];
-            queue.push(reservation);
-            reservationsByItem.set(old.item_id, queue);
-        }
-
-        // NEW-2 Option 1: a line whose item CHANGED no longer belongs to the
-        // reservation that backed it, so that reservation is RELEASED rather
-        // than reopened - reopening would hold the units on a sale that no
-        // longer contains the item (the stranded hold Finding 19 pins). Release
-        // is terminal: a later change back must reserve again.
-        //
-        // Identity is the submitted `id` of an existing line. Nothing weaker is
-        // safe: an array index shifts on any reorder or deletion (GLM HIGH on
-        // e390321a released r1 while the KEPT item-A line stayed unreserved),
-        // and comparing quantity or arrival order is the same guess that caused
-        // NEW-1 and NEW-4. When identity cannot be established the edit fails
-        // closed with 409 instead of pairing something plausible.
-        const oldById = new Map<number, (typeof oldItems)[number]>();
-        for (const old of oldItems) oldById.set(old.id, old);
-
-        const submittedIds = new Set<number>();
-        for (const item of items) {
-          if (item.id == null) continue;
-          // The id must name a line of THIS invoice - otherwise a client could
-          // drive a release on someone else's line.
-          if (!oldById.has(item.id)) {
-            throw new BusinessRuleError(409,
-              `Invoice line ${item.id} does not belong to invoice ${resolvedInvoiceNo}`);
-          }
-          if (submittedIds.has(item.id)) {
-            throw new BusinessRuleError(409,
-              `Invoice line ${item.id} is submitted more than once`);
-          }
-          submittedIds.add(item.id);
-        }
-
-        // reservation_id -> the submitted line that claims it. Only meaningful
-        // with an explicit link; it names the surviving line for a split.
-        const itemByReservation = new Map<number, InvoiceItemDTO>();
-        const reservationsPerItem = new Map<number, number>();
-        for (const item of items) {
-          if (item.reservation_id == null) continue;
-          if (!itemByReservation.has(item.reservation_id)) {
-            itemByReservation.set(item.reservation_id, item);
-          }
-          reservationsPerItem.set(item.item_id, (reservationsPerItem.get(item.item_id) ?? 0) + 1);
-        }
-
-        // A line is continued when the edit resubmits its id. With no ids at all
-        // (an older client) the edit must be unambiguous per item: exactly one
-        // old line and one submitted line for that item, both unreserved. Any
-        // other shape is refused rather than guessed.
-        const legacyMode = !items.some((item) => item.id != null);
-        const oldPerItem = new Map<number, number>();
-        const newPerItem = new Map<number, number>();
-        for (const old of oldItems) oldPerItem.set(old.item_id, (oldPerItem.get(old.item_id) ?? 0) + 1);
-        for (const item of items) newPerItem.set(item.item_id, (newPerItem.get(item.item_id) ?? 0) + 1);
-
-        const releasedIds = new Set<number>();
-        const linesToReopen: typeof oldItems = [];
-        for (const old of oldItems) {
-          const explicit = itemByReservation.get(old.reservation_id ?? -1);
-          let continued: InvoiceItemDTO | undefined;
-          let itemChanged: boolean;
-
-          if (!legacyMode) {
-            // The submitted line that carries this old id continues it.
-            continued = items.find((item) => item.id === old.id);
-            if (!continued) {
-              // The old line is gone. Its reservation can only be reopened if
-              // the edit did not hand that reservation to another line.
-              if (old.reservation_id != null && explicit) {
-                throw new BusinessRuleError(409,
-                  `Reservation ${old.reservation_id} is still claimed by another line but its own line was removed`);
-              }
-              linesToReopen.push(old);
-              continue;
-            }
-            itemChanged = continued.item_id !== old.item_id;
-          } else {
-            // Older client: no ids. Accept only shapes with one obvious answer.
-            const ambiguity = old.reservation_id != null
-              ? (oldPerItem.get(old.item_id) ?? 0) > 1 || (newPerItem.get(old.item_id) ?? 0) > 1
-              : false;
-            if (ambiguity) {
-              throw new BusinessRuleError(409,
-                `Invoice contains more than one line for item ${old.item_id}; resend each line id to edit it`);
-            }
-            // A line of a different item that is the only submitted line of ITS
-            // item is the continuation of this one (an item change); otherwise
-            // this line was removed or resized.
-            const candidates = items.filter((item) => item.id == null && item.reservation_id == null
-              && (newPerItem.get(item.item_id) ?? 0) === 1);
-            continued = candidates[0];
-            itemChanged = !!continued && continued.item_id !== old.item_id;
-          }
-
-          if (itemChanged && old.reservation_id) {
-            StockReservationModel.releaseById(db, old.reservation_id);
-            releasedIds.add(old.reservation_id);
-            continue;
-          }
-          linesToReopen.push(old);
-        }
-
-        InvoiceModel.reverseStockForItems(db, oldItems, originalInvoice.invoice_no, userId, 'INVOICE_UPDATE', undefined, oldDraws);
-
-        // S-1: an edit reverses the sale, so it follows the same reservation
-        // rule as a cancel - reopen only when the source order is still
-        // active. Runs after the stock reversal, in the same transaction.
-        //
-        // Decision C: when the reopen is IMPOSSIBLE (a terminal sales order, or
-        // a reference that is not a sales order), the edit has taken the hold
-        // off a sale that is gone, so it must end the hold instead of leaving
-        // it CONSUMED for good. It is released by id - terminal, holding
-        // nothing - exactly like an item change (NEW-2 Option 1). Void and
-        // cancel keep the CONSUMED rule above: only this edit path releases.
-        const reopenable: typeof linesToReopen = [];
-        for (const old of linesToReopen) {
-          if (old.reservation_id != null && !StockReservationModel.canReopenById(old.reservation_id, db)) {
-            StockReservationModel.releaseById(db, old.reservation_id);
-            releasedIds.add(old.reservation_id);
-            continue;
-          }
-          reopenable.push(old);
-        }
-        InvoiceModel.reopenReservationsForLines(db, reopenable, oldDraws);
-
-        // NEW-2 wire contract (PR #42): the edit form resends BOTH the line `id`
-        // and its `reservation_id`, and it KEEPS the old link on a line whose
-        // item changed - the client has no other way to say "this line still
-        // exists". The loop above already RELEASED that hold, so the resent link
-        // is void, not a claim on it. Only a line that still sells the
-        // reservation's item may budget that hold or be rejected for naming an
-        // unknown one. Without this, an ordinary item change sent by the real
-        // client 409s with "reservation N holds 0 but the line requests X".
-        const claimsReservation = (item: (typeof items)[number]): boolean => {
-          if (item.reservation_id == null) return false;
-          if (item.id == null) return true;
-          const old = oldById.get(item.id);
-          return old == null || old.item_id === item.item_id;
-        };
-
-        // Line-count rule (audit/DECISIONS.md): one reservation may SPLIT across
-        // several resulting lines, but one line must never consume two distinct
-        // reservations. Count by durable reservation id, never by position - a
-        // line can be reordered, and after a split one reservation legitimately
-        // appears on several lines.
-        const wantedIds = new Map<number, number>();
-        for (const item of items) {
-          if (!claimsReservation(item)) continue;
-          const reservationId = item.reservation_id as number;
-          wantedIds.set(reservationId, (wantedIds.get(reservationId) ?? 0) + 1);
-        }
-        const unknown = items.find((item) => claimsReservation(item)
-          && !reservationById.has(item.reservation_id as number));
-        if (unknown) {
-          // The line names a reservation this invoice never held - it would have
-          // to consume someone else's hold. Reject before any row changes.
-          throw new BusinessRuleError(409,
-            `Invoice line ${unknown.item_id}: reservation ${unknown.reservation_id} does not belong to this invoice`);
-        }
-
-        // Collapse check: the old invoice held N distinct reservations for an
-        // item, but the edit keeps fewer LINES for that item. One line cannot
-        // honestly consume two reservations, and the surplus is not the user's
-        // to lose - refuse rather than silently drop a hold. Reads durable ids
-        // only, so a reorder or a resize of lines does not trip this.
-        const oldReservedPerItem = new Map<number, number>();
-        for (const old of oldItems) {
-          if (old.reservation_id == null) continue;
-          oldReservedPerItem.set(old.item_id, (oldReservedPerItem.get(old.item_id) ?? 0) + 1);
-        }
-        const keptLinesPerItem = new Map<number, number>();
-        for (const item of items) {
-          keptLinesPerItem.set(item.item_id, (keptLinesPerItem.get(item.item_id) ?? 0) + 1);
-        }
-        for (const [itemId, reserved] of oldReservedPerItem) {
-          const kept = keptLinesPerItem.get(itemId) ?? 0;
-          // A line that CHANGED item is meant to lose its hold, so it is not a
-          // collapse. Count only old lines whose item is still this item.
-          const releasedByChange = oldItems.filter((old) => old.item_id === itemId
-            && old.reservation_id != null
-            && releasedIds.has(old.reservation_id)).length;
-          // A line DELETED by the edit also leaves the count, and its
-          // reservation correctly reopens - that is a removal, not a collapse.
-          // Only a client that sends ids can express a deletion; without them
-          // every old line "looks removed", which would fake a collapse.
-          const removedLines = legacyMode ? 0 : oldItems.filter((old) => old.item_id === itemId
-            && old.reservation_id != null
-            && !items.some((item) => item.id === old.id)).length;
-          // A removed line is only harmless when nothing absorbs its quantity.
-          // If a surviving line of the same item grew past what the kept
-          // reservations hold, it is a collapse wearing a deletion's clothes.
-          // Compare against the reservations that SURVIVE the edit, so a plain
-          // quantity change on a kept line is never mistaken for a collapse.
-          const keptIds = new Set(items.map((item) => item.id));
-          const keptHeld = oldItems
-            .filter((old) => old.item_id === itemId && old.reservation_id != null
-              && keptIds.has(old.id))
-            .reduce((sum, old) => sum + roundQty(Number(old.quantity)), 0);
-          const keptRequested = items
-            .filter((item) => item.item_id === itemId)
-            .reduce((sum, item) => sum + roundQty(Number(item.quantity)), 0);
-          const absorbed = removedLines > 0 && keptRequested > keptHeld;
-          if (kept + releasedByChange + removedLines < reserved || absorbed) {
-            throw new BusinessRuleError(409,
-              `Cannot collapse reservations into one line: item ${itemId} had ${reserved} reserved lines but the edit keeps ${kept}`);
-          }
-        }
-
-        // Budget per reservation: its remaining held quantity, spent down as each
-        // line takes its share. A line asking for more than is left is a
-        // collapse that cannot be honoured - it would need a second reservation.
-        // Read the LIVE row, not the pre-reopen snapshot: a CONSUMED
-        // reservation had quantity_reserved = 0 until reopenReservationsForLines
-        // put it back, so a stale read would budget 0 and 409 on a legal edit.
-        const budget = new Map<number, number>();
-        for (const [id] of wantedIds) {
-          const row = StockReservationModel.getById(id, db);
-          if (row) budget.set(id, roundQty(Number(row.quantity_reserved)));
-        }
-        for (const item of items) {
-          if (!claimsReservation(item)) continue;
-          const reservationId = item.reservation_id as number;
-          const left = budget.get(reservationId) ?? 0;
-          const want = roundQty(Number(item.quantity));
-          if (want > left) {
-            // Two reservations collapsed into one line lands here: the line
-            // names one reservation and asks for more than it holds.
-            throw new BusinessRuleError(409,
-              `Cannot collapse reservations into one line: reservation ${reservationId} holds ${left} but the line requests ${want}`);
-          }
-          budget.set(reservationId, roundQty(left - want));
-        }
-
-        // Any reservation quantity no resulting line takes is stranded, so it is
-        // released - the same rule as an item change (NEW-2 Option 1), reached
-        // by resizing. Done BEFORE the lines are inserted so the consume calls
-        // below see the right remaining amounts, and it never releases a
-        // reservation that some line still needs.
-        for (const [id, left] of budget) {
-          if (left <= 0) continue;
-          const live = StockReservationModel.getById(id, db);
-          if (!live || live.status !== 'ACTIVE') continue;
-          // Give back exactly the part no line takes; a line still needs the rest.
-          StockReservationModel.releaseById(db, id, left);
-        }
-
-        InvoiceModel.deleteInvoiceItems(db, invoiceId);
-
-        // Insert new invoice items and create new stock movements
-        const claimed = new Set<number>();
-        const updatedCogsTotal = consumeInvoiceItemsAndPostCogs(
-            db, invoiceId, items, invoice_date, resolvedInvoiceNo, userId,
-            (item) => {
-                // NEW-4: an explicit reservation_id from the client is the
-                // only durable identity here - never infer it from position.
-                // This line must also BE that reservation's item, or the edit
-                // is really an item change (see NEW-2 in audit/DECISIONS.md).
-                // Line-count rule: one reservation MAY back several lines, so a
-                // reservation already taken is not a reason to skip it - the
-                // budget and the live bin rows below keep the total exact.
-                let captured: StockReservation | undefined;
-                if (item.reservation_id != null) {
-                    const named = reservationById.get(item.reservation_id);
-                    if (named && named.item_id === item.item_id) captured = named;
-                }
-                if (!captured) {
-                    // Fallback for a client that does not resend the link: take
-                    // a reservation for the item that still has quantity left.
-                    // Never take a reservation this edit just released: it is
-                    // terminal, and handing it out would undo the release.
-                    captured = reservationsByItem.get(item.item_id)
-                        ?.find((r) => !claimed.has(r.id) && !releasedIds.has(r.id));
-                }
-                if (!captured) return undefined;
-                claimed.add(captured.id);
-                // Re-read: the reopen above changed the status, and only a
-                // reservation it made ACTIVE can be taken again - a closed
-                // order stays unreserved by the rule.
-                const fresh = StockReservationModel.getById(captured.id, db);
-                return fresh?.status === 'ACTIVE' ? fresh : undefined;
-            },
-        );
-
-        // GL consistency (ACC-08): void the invoice's INVOICE + COGS lines
-        // (attributed) and re-post them at the new amounts. The old lines
-        // stay in the audit trail; only voided = 0 lines feed the reports.
-        AccountingService.voidJournalLinesByReference(db, 'INVOICE', invoiceId, {
-            voidedBy: userId,
-            voidReason: `Invoice ${resolvedInvoiceNo} updated`,
-        });
-
-        // H3: posted tax must equal the STORED invoice tax — read it back
-        // from the invoice_items rows just re-inserted above instead of
-        // recomputing from gross (which ignored discounts + rounding).
-        const updatedTaxAmount = InvoiceModel.getInvoiceTaxTotal(db, invoiceId);
-
-        AccountingService.postInvoiceEntry(db, {
-            invoiceId,
-            invoiceNo: resolvedInvoiceNo,
-            totalAmount: totalAmountNum,
-            invoiceDate: invoice_date,
-            userId,
-            taxAmount: updatedTaxAmount,
-        });
-
-        if (updatedCogsTotal > 0) {
-            AccountingService.postCOGSEntry(db, {
-                invoiceId,
-                invoiceNo: resolvedInvoiceNo,
-                cogsAmount: parseCurrency(updatedCogsTotal),
-                invoiceDate: invoice_date,
-                userId,
-            });
-        }
-
-        // --- FIX #6: Customer balance update inside transaction ---
-        if (originalInvoice.customer_id !== parsedCustomerId) {
-            ledgerUtils.recalcCustomerBalanceFromLedger(originalInvoice.customer_id);
-        }
-        ledgerUtils.recalcCustomerBalanceFromLedger(parsedCustomerId);
-
-        // Update invoice status and balance
-        updateInvoiceStatus(invoiceId);
+      const plan = prepareInvoiceEdit({ invoiceId, userId, req, body });
+      reverseAndReopenStock(plan);
+      assertReservationBudget(plan);
+      const updatedCogsTotal = rewriteEditedLines(plan);
+      repostEditedAccounting(plan, updatedCogsTotal);
+      finishEditedInvoice(plan);
     });
 
     transaction();
@@ -1066,7 +1307,6 @@ function updateInvoice(req: AuthRequest, res: Response): Response | void {
     return handleUpdateInvoiceError(res, error);
   }
 }
-
 
 /**
  * DELETE /api/invoices/:id
