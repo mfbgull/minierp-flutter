@@ -12,6 +12,7 @@ import AccountingService from '../services/accountingService';
 import InvoiceReturnModel from './InvoiceReturn';
 import { isFeatureEnabled } from '../utils/featureFlags';
 import { roundQty } from '../utils/quantity';
+import { planBinRestore } from '../utils/invoiceBinRestore';
 import { SqlParam } from '../utils/sqlTypes';
 import { assertLegacyInvoiceAllocationsAllowed } from '../services/unappliedPaymentGuard';
 import { assertNoPartyAdjustment } from '../utils/partyAdjustmentBalances';
@@ -665,6 +666,213 @@ class InvoiceModel {
     }
   }
 
+  private static findInvoiceSaleMovements(
+    db: Database.Database,
+    itemId: number,
+    invoiceNo: string,
+  ): Array<{ warehouse_id: number; quantity: number; unit_cost: number; batch_id: number | null }> {
+    return db.prepare(`
+      SELECT warehouse_id, quantity, unit_cost, batch_id
+      FROM stock_movements
+      WHERE item_id = ? AND reference_docno = ? AND movement_type = 'SALE'
+      ORDER BY id
+    `).all(itemId, invoiceNo) as Array<{
+      warehouse_id: number;
+      quantity: number;
+      unit_cost: number;
+      batch_id: number | null;
+    }>;
+  }
+
+  private static restoreSaleBatchQuantities(context: {
+    db: Database.Database;
+    item: { id?: number; item_id: number };
+    restoreMovements: Array<{ warehouse_id: number; quantity: number; unit_cost: number; batch_id: number | null }>;
+    ratio: number;
+    invoiceNo: string;
+    explicitWarehouseId?: number;
+    lineDraws?: Map<number, Array<{ batch_id: number; location_id: number; quantity: number }>>;
+    lineFallbackBins?: Map<number, number>;
+    referenceDoctype: string;
+  }): void {
+    const { db, item, restoreMovements, ratio, invoiceNo, explicitWarehouseId, lineDraws, lineFallbackBins, referenceDoctype } = context;
+    const restoredRows = referenceDoctype === 'RETURN' && item.id != null && lineDraws
+      ? db.prepare(`
+          SELECT batch_id, location_id, COALESCE(SUM(quantity), 0) AS quantity
+          FROM invoice_return_batches
+          WHERE invoice_item_id = ?
+          GROUP BY batch_id, location_id`).all(item.id) as Array<{
+          batch_id: number; location_id: number; quantity: number;
+        }>
+      : [];
+    const defaultLocations = this.findDefaultLocations(db, item.id, restoreMovements, explicitWarehouseId, lineDraws, lineFallbackBins);
+    const restorePlan = planBinRestore({
+      movements: restoreMovements.map((movement) => ({ batchId: movement.batch_id, quantity: movement.quantity })),
+      ratio,
+      draws: item.id != null ? (lineDraws?.get(item.id) ?? []).map((draw) => ({
+        batchId: draw.batch_id, locationId: draw.location_id, quantity: draw.quantity,
+      })) : [],
+      previouslyRestored: restoredRows.map((row) => ({
+        batchId: row.batch_id, locationId: row.location_id, quantity: row.quantity,
+      })),
+      fallbackLocationId: item.id != null ? lineFallbackBins?.get(item.id) : undefined,
+      defaultLocations,
+    });
+
+    for (const planned of restorePlan) {
+      for (const bin of planned.bins) {
+        this.restoreBatchToBin(db, planned.batchId, bin.locationId, bin.quantity, invoiceNo, item.id ?? null);
+      }
+      db.prepare(`UPDATE stock_batches SET quantity_remaining = quantity_remaining + ? WHERE id = ?`)
+        .run(planned.quantity, planned.batchId);
+    }
+  }
+
+  private static findDefaultLocations(
+    db: Database.Database,
+    itemId: number | undefined,
+    movements: Array<{ warehouse_id: number; batch_id: number | null }>,
+    explicitWarehouseId: number | undefined,
+    lineDraws: Map<number, Array<{ batch_id: number; location_id: number; quantity: number }>> | undefined,
+    lineFallbackBins: Map<number, number> | undefined,
+  ): Map<number, number> {
+    const defaults = new Map<number, number>();
+    if (this.hasChosenFallbackBin(itemId, lineFallbackBins)) return defaults;
+
+    const drawnBatches = this.getDrawnBatchIds(itemId, lineDraws);
+    for (const movement of movements) {
+      if (!this.needsDefaultLocation(movement.batch_id, drawnBatches, defaults)) continue;
+      const batchId = movement.batch_id as number;
+      const warehouseId = explicitWarehouseId ?? movement.warehouse_id;
+      const locationId = this.findDefaultLocationId(db, warehouseId);
+      if (locationId !== undefined) defaults.set(batchId, locationId);
+    }
+    return defaults;
+  }
+
+  private static hasChosenFallbackBin(itemId: number | undefined, bins: Map<number, number> | undefined): boolean {
+    return itemId != null && bins?.has(itemId) === true;
+  }
+
+  private static getDrawnBatchIds(
+    itemId: number | undefined,
+    lineDraws: Map<number, Array<{ batch_id: number; location_id: number; quantity: number }>> | undefined,
+  ): Set<number> {
+    return new Set(itemId == null ? [] : (lineDraws?.get(itemId) ?? []).map((draw) => draw.batch_id));
+  }
+
+  private static needsDefaultLocation(
+    batchId: number | null,
+    drawnBatches: Set<number>,
+    defaults: Map<number, number>,
+  ): boolean {
+    return batchId !== null && !drawnBatches.has(batchId) && !defaults.has(batchId);
+  }
+
+  private static findDefaultLocationId(db: Database.Database, warehouseId: number): number | undefined {
+    const row = db.prepare(`
+      SELECT id FROM locations WHERE warehouse_id = ? AND location_code = 'DEFAULT' LIMIT 1
+    `).get(warehouseId) as { id: number } | undefined;
+    return row?.id;
+  }
+
+  private static restoreInvoiceItemStock(context: {
+    db: Database.Database;
+    item: { id?: number; item_id: number; quantity: number; unit_price: number };
+    invoiceNo: string;
+    userId: number;
+    referenceDoctype: string;
+    explicitWarehouseId?: number;
+    lineDraws?: Map<number, Array<{ batch_id: number; location_id: number; quantity: number }>>;
+    lineFallbackBins?: Map<number, number>;
+  }): { item_id: number; movement_id: number; quantity: number; warehouse_id: number; unit_cost: number } | undefined {
+    const { db, item, invoiceNo, userId, referenceDoctype, explicitWarehouseId, lineDraws, lineFallbackBins } = context;
+    const saleMovements = this.findInvoiceSaleMovements(db, item.item_id, invoiceNo);
+    if (saleMovements.length === 0) {
+      logger.warn(`[BatchReversal] No SALE movements found for item ${item.item_id} on invoice ${invoiceNo}`);
+      return undefined;
+    }
+
+    const warehouseId = explicitWarehouseId ?? saleMovements[0].warehouse_id;
+    const alreadyReturned = db.prepare(`
+      SELECT COALESCE(SUM(quantity), 0) AS total_returned
+      FROM stock_movements
+      WHERE item_id = ? AND reference_docno = ? AND movement_type = 'ADJUSTMENT' AND reference_doctype = 'RETURN'
+    `).get(item.item_id, invoiceNo) as { total_returned: number };
+    const restoreMovements = this.movementsFromLineDraws(item, saleMovements, lineDraws);
+    const totalSold = roundQty(restoreMovements.reduce((sum, movement) => sum + Math.abs(movement.quantity), 0));
+    const totalToReturn = roundQty(Math.abs(item.quantity));
+    const remainingToReturn = roundQty(Math.max(0, totalToReturn - roundQty(Math.abs(alreadyReturned.total_returned))));
+    const effectiveRemaining = referenceDoctype === 'RETURN' ? totalToReturn : remainingToReturn;
+    if (effectiveRemaining <= 0) {
+      logger.warn(`[BatchReversal] Item ${item.item_id} already fully returned on invoice ${invoiceNo}`);
+      return undefined;
+    }
+
+    const effectiveQty = referenceDoctype === 'RETURN' ? totalToReturn : remainingToReturn;
+    const ratio = Math.abs(totalSold) < 0.001 ? 1 : Math.min(effectiveQty / totalSold, 1);
+    this.restoreSaleBatchQuantities({
+      db, item, restoreMovements, ratio, invoiceNo, explicitWarehouseId,
+      lineDraws, lineFallbackBins, referenceDoctype,
+    });
+    return this.recordInvoiceStockReversal({
+      db, item, invoiceNo, userId, referenceDoctype, warehouseId,
+      saleMovements, totalToReturn, remainingToReturn,
+    });
+  }
+
+  private static movementsFromLineDraws(
+    item: { id?: number },
+    saleMovements: Array<{ warehouse_id: number; quantity: number; unit_cost: number; batch_id: number | null }>,
+    lineDraws?: Map<number, Array<{ batch_id: number; location_id: number; quantity: number }>>,
+  ): Array<{ warehouse_id: number; quantity: number; unit_cost: number; batch_id: number | null }> {
+    const lineLedger = item.id != null ? (lineDraws?.get(item.id) ?? []) : [];
+    if (lineLedger.length === 0) return saleMovements;
+    const perBatch = new Map<number, number>();
+    for (const draw of lineLedger) {
+      perBatch.set(draw.batch_id, roundQty((perBatch.get(draw.batch_id) ?? 0) + Number(draw.quantity)));
+    }
+    return [...perBatch].map(([batch_id, quantity]) => ({
+      warehouse_id: saleMovements[0].warehouse_id,
+      quantity: -quantity,
+      unit_cost: 0,
+      batch_id,
+    }));
+  }
+
+  private static recordInvoiceStockReversal(context: {
+    db: Database.Database;
+    item: { item_id: number; quantity: number; unit_price: number };
+    invoiceNo: string;
+    userId: number;
+    referenceDoctype: string;
+    warehouseId: number;
+    saleMovements: Array<{ quantity: number; unit_cost: number }>;
+    totalToReturn: number;
+    remainingToReturn: number;
+  }): { item_id: number; movement_id: number; quantity: number; warehouse_id: number; unit_cost: number } {
+    const { db, item, invoiceNo, userId, referenceDoctype, warehouseId, saleMovements, totalToReturn, remainingToReturn } = context;
+    const totalActualCost = saleMovements.reduce((sum, movement) =>
+      sum + roundQty(roundQty(Math.abs(movement.quantity)) * movement.unit_cost), 0);
+    const totalQty = saleMovements.reduce((sum, movement) => sum + roundQty(Math.abs(movement.quantity)), 0);
+    const avgUnitCost = totalQty > 0 ? roundQty(totalActualCost / totalQty) : item.unit_price;
+    const movementQty = referenceDoctype === 'RETURN' ? totalToReturn : remainingToReturn;
+    const recordedMovement = StockMovementModel.recordMovement({
+      item_id: item.item_id,
+      warehouse_id: warehouseId,
+      movement_type: 'ADJUSTMENT',
+      quantity: movementQty,
+      unit_cost: avgUnitCost,
+      skipAdjustmentFinancialPosting: true,
+      reference_doctype: referenceDoctype,
+      reference_docno: invoiceNo,
+      skipBatchCreation: true,
+      remarks: `Stock reversed - Invoice ${invoiceNo} ${referenceDoctype === 'INVOICE_DELETE' ? 'deleted' : referenceDoctype === 'RETURN' ? 'returned' : 'updated'}`,
+      movement_date: new Date().toISOString().split('T')[0],
+    }, userId, db);
+    return { item_id: item.item_id, movement_id: recordedMovement.id, quantity: movementQty, warehouse_id: warehouseId, unit_cost: avgUnitCost };
+  }
+
   static reverseStockForItems(
     db: Database.Database,
     items: Array<{ id?: number; item_id: number; quantity: number; unit_price: number }>,
@@ -684,261 +892,11 @@ class InvoiceModel {
     lineFallbackBins?: Map<number, number>
   ): Array<{ item_id: number; movement_id: number; quantity: number; warehouse_id: number; unit_cost: number }> {
     const posted: Array<{ item_id: number; movement_id: number; quantity: number; warehouse_id: number; unit_cost: number }> = [];
-    const reverseInvoiceItemStock = (item: typeof items[number]): void => {
-      // Find all SALE movements for this item + invoice (they have batch_id links)
-      const saleMovements = db.prepare(`
-        SELECT warehouse_id, quantity, unit_cost, batch_id
-        FROM stock_movements
-        WHERE item_id = ? AND reference_docno = ? AND movement_type = 'SALE'
-        ORDER BY id
-      `).all(item.item_id, invoiceNo) as Array<{
-        warehouse_id: number;
-        quantity: number;
-        unit_cost: number;
-        batch_id: number | null;
-      }>;
-
-      if (saleMovements.length === 0) {
-        logger.warn(`[BatchReversal] No SALE movements found for item ${item.item_id} on invoice ${invoiceNo}`);
-        return;
-      }
-
-      // A customer return is restocked into the warehouse the user chose
-      // (return form); otherwise it goes back to the warehouse the sale
-      // was dispatched from. Batch-quantity restore below stays on the
-      // ORIGINAL sale batches either way — the chosen warehouse only
-      // affects where the visible stock-summary movement lands.
-      const warehouseId = explicitWarehouseId ?? saleMovements[0].warehouse_id;
-
-      // Calculate how much was ALREADY returned for this item on this invoice
-      const alreadyReturned = db.prepare(`
-        SELECT COALESCE(SUM(quantity), 0) as total_returned
-        FROM stock_movements
-        WHERE item_id = ? AND reference_docno = ? AND movement_type = 'ADJUSTMENT' AND reference_doctype = 'RETURN'
-      `).get(item.item_id, invoiceNo) as { total_returned: number };
-
-      // NEW-G: a line with a live consumption ledger is restored from that
-      // ledger, not from the invoice's SALE movements. An edit reuses the
-      // invoice_no, so the movements still hold the ORIGINAL sale alongside
-      // the edit's re-sale ([-2,-3] plus [-2,-2]); summing them shrank the
-      // ratio and a following cancel restored 19.998 instead of 20. The
-      // ledger already names the batches, bins and quantities this line still
-      // has out, so it is rebuilt into one movement per batch — the same
-      // granularity the sale wrote — and the proven walk below runs over it.
-      // A line with no ledger (a legacy unbatched sale) keeps the movements.
-      const lineLedger = item.id != null ? (lineDraws?.get(item.id) ?? []) : [];
-      let restoreMovements = saleMovements;
-      if (lineLedger.length > 0) {
-        const perBatch = new Map<number, number>();
-        for (const draw of lineLedger) {
-          perBatch.set(draw.batch_id, roundQty((perBatch.get(draw.batch_id) ?? 0) + Number(draw.quantity)));
-        }
-        restoreMovements = [...perBatch].map(([batch_id, qty]) => ({
-          warehouse_id: saleMovements[0].warehouse_id,
-          quantity: -qty,
-          unit_cost: 0,
-          batch_id,
-        }));
-      }
-
-      const totalSold = roundQty(restoreMovements.reduce((sum, m) => sum + Math.abs(m.quantity), 0));
-      const totalToReturn = roundQty(Math.abs(item.quantity));
-      const alreadyReturnedQty = roundQty(Math.abs(alreadyReturned.total_returned));
-      const remainingToReturn = roundQty(Math.max(0, totalToReturn - alreadyReturnedQty));
-
-      // For the return path, each call carries this return's quantity only,
-      // so the effective remaining is the full totalToReturn. For cancel/delete
-      // it is the original line qty minus any prior returns.
-      const effectiveRemaining = referenceDoctype === 'RETURN' ? totalToReturn : remainingToReturn;
-      if (effectiveRemaining <= 0) {
-        logger.warn(`[BatchReversal] Item ${item.item_id} already fully returned on invoice ${invoiceNo}`);
-        return;
-      }
-
-      // Ratio based on this return's quantity vs total sold.
-      // For the return path, item.quantity is this return's quantity only,
-      // so we use totalToReturn directly — already-returned quantity is
-      // tracked per-call by the caller and must not be subtracted here,
-      // otherwise subsequent partial returns under-restock physical stock
-      // while the GL already posted the full return value.
-      const effectiveQty = referenceDoctype === 'RETURN' ? totalToReturn : remainingToReturn;
-      const ratio = Math.abs(totalSold) < 0.001 ? 1 : Math.min(effectiveQty / totalSold, 1);
-
-      const restoreSaleBatchQuantities = (): void => {
-        // Per item+batch position in the ledger, so successive movements of
-        // the same batch restore to successive bins.
-        const binCursors = new Map<string, number>();
-        const binTaken = new Map<string, number>();
-        // A SECOND partial return must continue where the first stopped. The
-        // audit rows every restore writes name the bin that received units, so
-        // they answer "how much of this draw is already back?" — without them
-        // the walk restarts at the first bin and over-fills it. Only the return
-        // path seeds: a cancel or an edit restores the whole remaining amount
-        // against the same invoice, so its own earlier rows must not subtract.
-        if (referenceDoctype === 'RETURN' && item.id != null && lineDraws) {
-          // Scoped to the returning LINE. Invoice-wide summing looked right
-          // until two lines of the same item were returned in turn: the
-          // sibling line's restores then counted as this line's and pushed its
-          // units past the bins they came from.
-          const restoredRows = db.prepare(`
-            SELECT batch_id, location_id, COALESCE(SUM(quantity), 0) AS qty
-            FROM invoice_return_batches
-            WHERE invoice_item_id = ?
-            GROUP BY batch_id, location_id`).all(item.id) as Array<{
-            batch_id: number; location_id: number; qty: number;
-          }>;
-          if (restoredRows.length > 0) {
-            const restoredByBin = new Map<string, number>();
-            for (const row of restoredRows) {
-              restoredByBin.set(`${row.batch_id}:${row.location_id}`, roundQty(Number(row.qty)));
-            }
-            // The walk below names a draw by its batch AND its bin. Seeding by
-            // position in the line's draw list instead would address the wrong
-            // slot as soon as a line spans two batches, because a batch's draws
-            // restart at 0 in the walk's own filtered view.
-            (lineDraws.get(item.id) ?? []).forEach((draw) => {
-              const seeded = restoredByBin.get(`${draw.batch_id}:${draw.location_id}`);
-              if (seeded) binTaken.set(`${item.id}:${draw.batch_id}:${draw.location_id}`, seeded);
-            });
-          }
-        }
-        // Restore quantity on each consumed batch (new path: batch_stock_by_location)
-        const restoreSaleBatch = (movement: typeof saleMovements[number]): void => {
-          if (movement.batch_id !== null) {
-            const restoreQty = roundQty(Math.abs(movement.quantity) * ratio);
-            // BUG-014: the location restore is UNGATED, so it matches the
-            // ungated `UPDATE stock_batches` below. Gating it left the mirror
-            // behind whenever the flag was off, and a later flip showed the
-            // sold units as still gone.
-            const targetWarehouseId = explicitWarehouseId ?? movement.warehouse_id;
-            // S-1 HIGH-1: a reservation-backed sale drained a NAMED bin. Put
-            // the physical units back on that exact bin, not the warehouse
-            // DEFAULT, or the stock reappears where it never was while the
-            // reservation restore re-reserves the original (now-empty) bin.
-            //
-            // GLM review of fa84cf61: ONE BATCH CAN SPAN SEVERAL BINS, so the
-            // restore must be split across that batch's ledger rows in the
-            // order they were written. `find` returned only the first match
-            // and reassembled the whole quantity there, over-filling that bin
-            // and leaving the others short.
-            const ledgerBins = item.id != null
-              ? (lineDraws?.get(item.id) ?? []).filter((d) => d.batch_id === movement.batch_id)
-              : [];
-            if (ledgerBins.length > 0) {
-              // A sale of one batch can produce SEVERAL movements (one per bin
-              // drain). Walk a cursor per item+batch so the second movement
-              // continues where the first stopped instead of restarting at the
-              // first bin, which would over-fill it.
-              const cursorKey = `${item.id}:${movement.batch_id}`;
-              let cursor = binCursors.get(cursorKey) ?? 0;
-              let left = restoreQty;
-              while (left > 0 && cursor < ledgerBins.length) {
-                const bin = ledgerBins[cursor];
-                // How much of this ledger row has already been restored. The
-                // seed above writes the same key.
-                const takenKey = `${cursorKey}:${bin.location_id}`;
-                const already = binTaken.get(takenKey) ?? 0;
-                const availableInRow = roundQty(Number(bin.quantity) - already);
-                if (availableInRow <= 0) { cursor += 1; continue; }
-                const take = roundQty(Math.min(left, availableInRow));
-                this.restoreBatchToBin(db, movement.batch_id, bin.location_id, take, invoiceNo, item.id ?? null);
-                binTaken.set(takenKey, roundQty(already + take));
-                left = roundQty(left - take);
-                if (roundQty(Number(bin.quantity) - (binTaken.get(takenKey) ?? 0)) <= 0) cursor += 1;
-              }
-              binCursors.set(cursorKey, cursor);
-              // Ledger covered less than the movement (e.g. a prior partial
-              // return): the remainder belongs on the last named bin rather
-              // than DEFAULT, because that bin is where the sale came from.
-              if (left > 0) {
-                const last = ledgerBins[ledgerBins.length - 1];
-                this.restoreBatchToBin(db, movement.batch_id, last.location_id, left, invoiceNo, item.id ?? null);
-              }
-            } else {
-              // No recorded draw. A user-chosen bin wins (a return of a line
-              // whose sale predates draw recording), otherwise the warehouse
-              // DEFAULT — correct for cancelling an old sale, never a guess
-              // on the return path, which refuses such a line upstream.
-              const chosenBin = item.id != null ? lineFallbackBins?.get(item.id) : undefined;
-              if (chosenBin != null) {
-                this.restoreBatchToBin(db, movement.batch_id, chosenBin, restoreQty, invoiceNo, item.id ?? null);
-              } else {
-                const locRow = db.prepare(`
-                  SELECT id FROM locations WHERE warehouse_id = ? AND location_code = 'DEFAULT' LIMIT 1
-                `).get(targetWarehouseId) as { id: number } | undefined;
-                if (locRow) this.restoreBatchToBin(db, movement.batch_id, locRow.id, restoreQty, invoiceNo, item.id ?? null);
-              }
-            }
-
-            // Credit the master batch row on every flag state. Consumption
-            // decrements it at StockMovement.ts:953-956 ("for backward
-            // compatibility"), but the flag-on restore path only credited the
-            // location rows — so returned stock stayed invisible to
-            // stock_batches.quantity_remaining, which is what Dashboard.ts:103
-            // and :460 value inventory from, ungated by the flag. Keep this
-            // write outside the isFeatureEnabled branch.
-            db.prepare(`
-              UPDATE stock_batches
-              SET quantity_remaining = quantity_remaining + ?
-              WHERE id = ?
-            `).run(restoreQty, movement.batch_id);
-          }
-        };
-        for (const movement of restoreMovements) {
-          restoreSaleBatch(movement);
-        }
-      };
-      restoreSaleBatchQuantities();
-
-      // Calculate the total actual cost from the original SALE movements
-      let totalActualCost = 0;
-      let totalQty = 0;
-      for (const movement of saleMovements) {
-        const absQty = roundQty(Math.abs(movement.quantity));
-        totalActualCost += roundQty(absQty * movement.unit_cost);
-        totalQty += absQty;
-      }
-      const avgUnitCost = totalQty > 0 ? roundQty(totalActualCost / totalQty) : item.unit_price;
-
-      // Add stock back (positive quantity to reverse the sale).
-      // For returns, the caller supplies this return's quantity only,
-      // so the full totalToReturn is recorded. For cancel/delete the
-      // quantity is the original line qty and remainingToReturn == totalToReturn.
-      const movementQty = referenceDoctype === 'RETURN' ? totalToReturn : remainingToReturn;
-      const recordedMovement = StockMovementModel.recordMovement(
-        {
-          item_id: item.item_id,
-          warehouse_id: warehouseId,
-          movement_type: 'ADJUSTMENT',
-          quantity: movementQty,
-          // unit_cost stays on the movement for the audit trail and for
-          // posted[].unit_cost consumers, but posts NO GL leg: postInvoice-
-          // ReturnEntry and postCOGSReversalEntry already post the inventory
-          // effect at true FIFO cost. A leg here is a third posting valued at
-          // items.standard_cost — 17 existed on the dev database, 3 of them
-          // misvalued (je=156, je=163, je=184 posted 500 against reversals of
-          // 400/400/100). See server/docs/known-issues.md item 1.
-          unit_cost: avgUnitCost,
-          skipAdjustmentFinancialPosting: true,
-          reference_doctype: referenceDoctype,
-          reference_docno: invoiceNo,
-          skipBatchCreation: true,
-          remarks: `Stock reversed - Invoice ${invoiceNo} ${referenceDoctype === 'INVOICE_DELETE' ? 'deleted' : referenceDoctype === 'RETURN' ? 'returned' : 'updated'}`,
-          movement_date: new Date().toISOString().split('T')[0],
-        },
-        userId,
-        db
-      );
-      posted.push({
-        item_id: item.item_id,
-        movement_id: recordedMovement.id,
-        quantity: movementQty,
-        warehouse_id: warehouseId,
-        unit_cost: avgUnitCost,
-      });
-    };
     for (const item of items) {
-      reverseInvoiceItemStock(item);
+      const result = this.restoreInvoiceItemStock({
+        db, item, invoiceNo, userId, referenceDoctype, explicitWarehouseId, lineDraws, lineFallbackBins,
+      });
+      if (result) posted.push(result);
     }
     return posted;
   }
@@ -960,6 +918,125 @@ class InvoiceModel {
    * Movements are recorded exactly like the original SALE rows so the
    * ADJUSTMENT 'RETURN' tracking and later reversals stay consistent.
    */
+  private static assertRestoredBinAvailable(
+    db: Database.Database,
+    invoiceNo: string,
+    warehouseId: number,
+    batchId: number,
+    quantity: number,
+    locationId?: number,
+  ): void {
+    if (!isFeatureEnabled(db, 'feature_batch_locations')) return;
+    const targetLocationId = locationId ?? this.findDefaultLocationId(db, warehouseId);
+    if (targetLocationId == null) return;
+    const available = db.prepare(`
+      SELECT quantity_available FROM batch_stock_by_location
+      WHERE batch_id = ? AND location_id = ?
+    `).get(batchId, targetLocationId) as { quantity_available: number } | undefined;
+    if (!available || roundQty(available.quantity_available) < quantity) {
+      throw new Error(
+        `restore invoice ${invoiceNo}: batch ${batchId} has insufficient location stock ` +
+        `(need ${quantity}, have ${available?.quantity_available ?? 0}) — the returned stock was consumed after the delete`
+      );
+    }
+  }
+
+  private static decrementRestoredBatch(
+    db: Database.Database,
+    invoiceNo: string,
+    warehouseId: number,
+    batchId: number,
+    quantity: number,
+    locationId?: number,
+  ): void {
+    StockMovementModel.mirrorBatchLocationDelta(batchId, warehouseId, -quantity, db, locationId);
+    const batch = db.prepare('SELECT quantity_remaining FROM stock_batches WHERE id = ?')
+      .get(batchId) as { quantity_remaining: number } | undefined;
+    if (!batch || roundQty(batch.quantity_remaining) < quantity) {
+      throw new Error(
+        `restore invoice ${invoiceNo}: batch ${batchId} has insufficient stock ` +
+        `(need ${quantity}, have ${batch?.quantity_remaining ?? 0}) — the returned stock was consumed after the delete`
+      );
+    }
+    db.prepare('UPDATE stock_batches SET quantity_remaining = quantity_remaining - ? WHERE id = ?')
+      .run(quantity, batchId);
+  }
+
+  private static consumeRestoredBatch(
+    db: Database.Database,
+    invoiceNo: string,
+    warehouseId: number,
+    batchId: number,
+    quantity: number,
+    locationId?: number,
+  ): void {
+    this.assertRestoredBinAvailable(db, invoiceNo, warehouseId, batchId, quantity, locationId);
+    this.decrementRestoredBatch(db, invoiceNo, warehouseId, batchId, quantity, locationId);
+  }
+
+  private static nextRestoredSaleLocation(
+    sale: { batch_id: number | null },
+    draws: Array<{ batch_id: number; location_id: number; quantity: number }>,
+    cursor: { value: number },
+  ): number | undefined {
+    while (cursor.value < draws.length && Number(draws[cursor.value].quantity) <= 0) cursor.value += 1;
+    const draw = draws[cursor.value];
+    if (sale.batch_id === null || draw?.batch_id !== sale.batch_id) return undefined;
+    cursor.value += 1;
+    return draw.location_id;
+  }
+
+  private static reconsumeRestoredSaleMovement(
+    db: Database.Database,
+    itemId: number,
+    invoiceNo: string,
+    movementDate: string,
+    userId: number,
+    warehouseId: number,
+    sale: { quantity: number; unit_cost: number; batch_id: number | null },
+    draws: Array<{ batch_id: number; location_id: number; quantity: number }>,
+    cursor: { value: number },
+  ): void {
+    const quantity = roundQty(Math.abs(sale.quantity));
+    if (quantity <= 0) return;
+    const locationId = this.nextRestoredSaleLocation(sale, draws, cursor);
+    if (sale.batch_id !== null) {
+      this.consumeRestoredBatch(db, invoiceNo, warehouseId, sale.batch_id, quantity, locationId);
+    }
+    StockMovementModel.recordMovement({
+      item_id: itemId,
+      warehouse_id: warehouseId,
+      movement_type: 'SALE',
+      quantity: -quantity,
+      unit_cost: sale.unit_cost,
+      reference_doctype: 'INVOICE',
+      reference_docno: invoiceNo,
+      remarks: `Sold via Invoice ${invoiceNo} (restored)` +
+        (sale.batch_id !== null ? ` (batch ${sale.batch_id})` : ' (legacy stock)'),
+      movement_date: movementDate,
+      batch_id: sale.batch_id ?? undefined,
+      skipBatchCreation: true,
+    }, userId, db);
+  }
+
+  private static reconsumeRestoredInvoiceItem(
+    db: Database.Database,
+    item: { id: number; item_id: number },
+    invoiceNo: string,
+    movementDate: string,
+    userId: number,
+    saleMovements: Array<{ warehouse_id: number; quantity: number; unit_cost: number; batch_id: number | null }>,
+  ): void {
+    const warehouseId = saleMovements[0].warehouse_id;
+    const draws = this.readLineBinDraws(db, [{ id: item.id }]).get(item.id) ?? [];
+    const cursor = { value: 0 };
+    for (const sale of saleMovements) {
+      this.reconsumeRestoredSaleMovement(
+        db, item.item_id, invoiceNo, movementDate, userId, warehouseId, sale, draws, cursor,
+      );
+    }
+  }
+
   static reconsumeRestoredInvoiceItems(
     db: Database.Database,
     invoiceId: number,
@@ -975,99 +1052,16 @@ class InvoiceModel {
       ORDER BY id
     `);
 
-    const consumeBatch = (
-      itemId: number,
-      warehouseId: number,
-      batchId: number,
-      qty: number,
-      locationId?: number,
-    ): void => {
-      if (isFeatureEnabled(db, 'feature_batch_locations')) {
-        // HIGH-2: a reservation-backed sale came from a NAMED bin. Reading
-        // DEFAULT alone made a rack sale look empty and refused the restore.
-        let targetLocationId = locationId;
-        if (targetLocationId == null) {
-          const locRow = db.prepare(`
-            SELECT id FROM locations WHERE warehouse_id = ? AND location_code = 'DEFAULT' LIMIT 1
-          `).get(warehouseId) as { id: number } | undefined;
-          targetLocationId = locRow?.id;
-        }
-        if (targetLocationId != null) {
-          const avail = db.prepare(`
-            SELECT quantity_available FROM batch_stock_by_location
-            WHERE batch_id = ? AND location_id = ?
-          `).get(batchId, targetLocationId) as { quantity_available: number } | undefined;
-          if (!avail || roundQty(avail.quantity_available) < qty) {
-            throw new Error(
-              `restore invoice ${invoiceNo}: batch ${batchId} has insufficient location stock ` +
-              `(need ${qty}, have ${avail?.quantity_available ?? 0}) — the returned stock was consumed after the delete`
-            );
-          }
-        }
-      }
-      // BUG-014: the mirror draw-down is UNGATED, so it matches the ungated
-      // `stock_batches` draw-down below. The guard above stays flag-gated
-      // because it is a READ of the location source; the WRITE must happen
-      // either way or the bin keeps stock its batch no longer has.
-      StockMovementModel.mirrorBatchLocationDelta(batchId, warehouseId, -qty, db, locationId);
-      const batchRow = db.prepare(`SELECT quantity_remaining FROM stock_batches WHERE id = ?`)
-        .get(batchId) as { quantity_remaining: number } | undefined;
-      if (!batchRow || roundQty(batchRow.quantity_remaining) < qty) {
-        throw new Error(
-          `restore invoice ${invoiceNo}: batch ${batchId} has insufficient stock ` +
-          `(need ${qty}, have ${batchRow?.quantity_remaining ?? 0}) — the returned stock was consumed after the delete`
-        );
-      }
-      db.prepare(`UPDATE stock_batches SET quantity_remaining = quantity_remaining - ? WHERE id = ?`)
-        .run(qty, batchId);
-    };
-
     for (const item of items) {
-      type SaleRow = { warehouse_id: number; quantity: number; unit_cost: number; batch_id: number | null };
-      const saleMovements = findSaleMovements.all(item.item_id, invoiceNo) as SaleRow[];
+      const saleMovements = findSaleMovements.all(item.item_id, invoiceNo) as Array<{
+        warehouse_id: number; quantity: number; unit_cost: number; batch_id: number | null;
+      }>;
       if (saleMovements.length === 0) {
         throw new Error(
           `restore invoice ${invoiceNo}: no SALE movements for item ${item.item_id}; cannot re-consume its stock batch-faithfully`
         );
       }
-      const warehouseId = saleMovements[0].warehouse_id;
-      // Replay the bins this line actually sold from, in ledger order, so a
-      // rack sale comes back to its own rack.
-      const lineDraws = this.readLineBinDraws(db, [{ id: item.id }]);
-      const itemDraws = lineDraws.get(item.id) ?? [];
-      let drawCursor = 0;
-      for (const sale of saleMovements) {
-        const qty = roundQty(Math.abs(sale.quantity));
-        if (qty <= 0) continue;
-        let locationId: number | undefined;
-        while (drawCursor < itemDraws.length && Number(itemDraws[drawCursor].quantity) <= 0) drawCursor += 1;
-        const nextDraw = itemDraws[drawCursor];
-        if (sale.batch_id !== null && nextDraw && nextDraw.batch_id === sale.batch_id) {
-          locationId = nextDraw.location_id;
-          drawCursor += 1;
-        }
-        if (sale.batch_id !== null) {
-          consumeBatch(item.item_id, warehouseId, sale.batch_id, qty, locationId);
-        }
-        StockMovementModel.recordMovement(
-          {
-            item_id: item.item_id,
-            warehouse_id: warehouseId,
-            movement_type: 'SALE',
-            quantity: -qty,
-            unit_cost: sale.unit_cost,
-            reference_doctype: 'INVOICE',
-            reference_docno: invoiceNo,
-            remarks: `Sold via Invoice ${invoiceNo} (restored)` +
-              (sale.batch_id !== null ? ` (batch ${sale.batch_id})` : ' (legacy stock)'),
-            movement_date: movementDate,
-            batch_id: sale.batch_id ?? undefined,
-            skipBatchCreation: true,
-          },
-          userId,
-          db
-        );
-      }
+      this.reconsumeRestoredInvoiceItem(db, item, invoiceNo, movementDate, userId, saleMovements);
     }
   }
 

@@ -8,6 +8,8 @@ import {
 } from './helpers/invoiceReturnSpec';
 import { InvoiceCreationService } from '../services/InvoiceCreationService';
 import { UnappliedCashService } from '../services/unappliedCashService';
+import { StockReservationModel } from '../models/StockReservation';
+import { setFeatureEnabled } from '../utils/featureFlags';
 import type { InvoiceCreationInput } from '../services/invoiceCreationTypes';
 
 describe('InvoiceCreationService', () => {
@@ -147,6 +149,55 @@ describe('InvoiceCreationService', () => {
     expect(created.paidAmount).toBe(0);
     expect(db.prepare('SELECT current_balance,credit_balance FROM customers WHERE id=?').get(cashCustomerId)).toEqual({ current_balance: 100, credit_balance: 0 });
     expect(db.prepare("SELECT remaining_amount,consumed_amount FROM customer_credit_sources WHERE customer_id=? AND kind='UNAPPLIED_CASH'").get(cashCustomerId)).toEqual({ remaining_amount: 500, consumed_amount: 0 });
+  });
+
+  it('keeps reservation and FIFO line order, movement costs, and COGS for mixed multi-batch lines', async () => {
+    setFeatureEnabled(db, 'feature_batch_locations', true);
+    const reservedItemId = await createItem(`Mixed reserved ${Date.now()}`, authCookie);
+    const fifoItemId = await createItem(`Mixed FIFO ${Date.now()}`, authCookie);
+    await purchaseStock(reservedItemId, warehouseId, 10, 30, authCookie, '2026-10-01');
+    await purchaseStock(fifoItemId, warehouseId, 2, 10, authCookie, '2026-10-01');
+    await purchaseStock(fifoItemId, warehouseId, 5, 20, authCookie, '2026-10-05');
+
+    const reservedBatch = db.prepare(
+      'SELECT id FROM stock_batches WHERE item_id = ? ORDER BY received_date, id LIMIT 1',
+    ).get(reservedItemId) as { id: number };
+    const reservedLocation = db.prepare(
+      "SELECT id FROM locations WHERE warehouse_id = ? AND location_code = 'DEFAULT'",
+    ).get(warehouseId) as { id: number };
+    const reservation = StockReservationModel.create({
+      item_id: reservedItemId,
+      warehouse_id: warehouseId,
+      location_id: reservedLocation.id,
+      batch_id: reservedBatch.id,
+      quantity_reserved: 4,
+      reference_doctype: 'SALES_ORDER',
+      reference_docno: `MIXED-${Date.now()}`,
+      reference_line_id: 1,
+    }, db);
+
+    const result = new InvoiceCreationService(db).create(input({
+      items: [
+        { item_id: reservedItemId, quantity: 2, unit_price: 50, tax_rate: 0, reservation_id: reservation.id },
+        { item_id: fifoItemId, quantity: 3, unit_price: 50, tax_rate: 0 },
+      ],
+    }));
+    const movements = db.prepare(`
+      SELECT item_id, batch_id, quantity, unit_cost
+      FROM stock_movements
+      WHERE reference_docno = ? AND movement_type = 'SALE'
+      ORDER BY id
+    `).all(result.invoiceNo) as Array<{ item_id: number; batch_id: number; quantity: number; unit_cost: number }>;
+
+    expect(movements).toEqual([
+      { item_id: reservedItemId, batch_id: reservedBatch.id, quantity: -2, unit_cost: 30 },
+      expect.objectContaining({ item_id: fifoItemId, quantity: -2, unit_cost: 10 }),
+      expect.objectContaining({ item_id: fifoItemId, quantity: -1, unit_cost: 20 }),
+    ]);
+    expect(result.cogsAmount).toBe(100);
+    expect(db.prepare('SELECT status, quantity_reserved FROM stock_reservations WHERE id = ?')
+      .get(reservation.id)).toEqual({ status: 'ACTIVE', quantity_reserved: 2 });
+    setFeatureEnabled(db, 'feature_batch_locations', false);
   });
 
   // Characterization before refactoring the transaction: a refusal on a later

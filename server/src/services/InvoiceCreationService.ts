@@ -349,6 +349,105 @@ export class InvoiceCreationService {
     return lineWarehouses;
   }
 
+  private assertLineConsumable(
+    item: InvoiceCreationInput['items'][number],
+    warehouseId: number,
+  ): ReturnType<typeof StockReservationModel.getActiveById> {
+    if (item.reservation_id === undefined) return undefined;
+    const reservation = StockReservationModel.getActiveById(item.reservation_id, this.db);
+    if (!reservation) {
+      throw new BusinessRuleError(409, `Reservation ${item.reservation_id} is not active or does not exist`);
+    }
+    if (reservation.item_id !== item.item_id || reservation.warehouse_id !== warehouseId) {
+      throw new BusinessRuleError(409, `Reservation ${item.reservation_id} does not belong to this item and warehouse`);
+    }
+    if (reservation.quantity_reserved < item.quantity) {
+      throw new BusinessRuleError(409, `Reservation ${item.reservation_id} reserves only ${reservation.quantity_reserved}, but ${item.quantity} were sold`);
+    }
+    return reservation;
+  }
+
+  private createInvoiceLine(
+    invoiceId: number,
+    item: InvoiceCreationInput['items'][number],
+  ): number {
+    return InvoiceModel.createInvoiceItem(this.db, invoiceId, {
+      item_id: item.item_id,
+      quantity: item.quantity,
+      unit_price: item.unit_price,
+      tax_rate: item.tax_rate,
+      discount_type: item.discount_type,
+      discount_value: item.discount_value,
+      amount: item.amount,
+      reservation_id: item.reservation_id,
+    });
+  }
+
+  private consumeLineAgainstReservation(
+    reservation: NonNullable<ReturnType<typeof StockReservationModel.getActiveById>>,
+    item: InvoiceCreationInput['items'][number],
+  ): ReturnType<typeof StockMovementModel.consumeAgainstReservation> {
+    const consumption = StockMovementModel.consumeAgainstReservation(reservation, item.quantity, this.db);
+    StockReservationModel.markConsumedPartial(this.db, reservation, item.quantity);
+    return consumption;
+  }
+
+  private consumeLineForSale(
+    item: InvoiceCreationInput['items'][number],
+    warehouseId: number,
+    invoiceDate: string,
+  ): ReturnType<typeof StockMovementModel.consumeForSale> {
+    return StockMovementModel.consumeForSale(item.item_id, warehouseId, item.quantity, this.db, invoiceDate);
+  }
+
+  private recordLineMovement(
+    item: InvoiceCreationInput['items'][number],
+    warehouseId: number,
+    invoiceNo: string,
+    invoiceDate: string,
+    source: InvoiceCreationInput['source'],
+    userId: number,
+    consumption: ReturnType<typeof StockMovementModel.consumeAgainstReservation>,
+  ): { batchIds: Array<number | null>; cogsAmount: number } {
+    const batchIds: Array<number | null> = [];
+    let cogsAmount = 0;
+    for (const entry of consumption) {
+      StockMovementModel.recordMovement({
+        item_id: item.item_id,
+        warehouse_id: warehouseId,
+        movement_type: 'SALE',
+        quantity: -entry.consumed,
+        unit_cost: entry.unitCost,
+        reference_doctype: source === 'POS' ? 'POS' : 'INVOICE',
+        reference_docno: invoiceNo,
+        remarks: source === 'POS' ? `POS Sale: ${invoiceNo}` : `Sold via Invoice ${invoiceNo}`,
+        movement_date: invoiceDate,
+        batch_id: entry.batchId ?? undefined,
+      }, userId, this.db);
+      batchIds.push(entry.batchId);
+      cogsAmount += entry.consumed * entry.unitCost;
+    }
+    return { batchIds, cogsAmount };
+  }
+
+  private appendLineWarnings(
+    item: InvoiceCreationInput['items'][number],
+    invoiceDate: string,
+    backdatedBeforeReceipt: boolean,
+    firstReceiptDate: string | null,
+    warnings: string[],
+  ): boolean {
+    if (!backdatedBeforeReceipt) return false;
+    const itemName = (this.db.prepare('SELECT item_name FROM items WHERE id = ?').get(item.item_id) as
+      | { item_name: string }
+      | undefined)?.item_name ?? `item ${item.item_id}`;
+    warnings.push(
+      `Item ${itemName}: invoice date ${invoiceDate} is before the item's first purchase receipt in this warehouse (${firstReceiptDate ?? 'unknown'}). ` +
+      `Stock was consumed from later receipts at their recorded cost — verify the documents.`
+    );
+    return true;
+  }
+
   /**
    * Insert the invoice lines, consume FIFO batches for each, and record one
    * stock movement per consumed batch. Returns the COGS total the caller
@@ -366,92 +465,34 @@ export class InvoiceCreationService {
     let cogsAmount = 0;
     let backdatedBeforeReceipt = false;
 
-    for (let li = 0; li < input.items.length; li++) {
-      const item = input.items[li];
-      const warehouseId = lineWarehouses[li].warehouseId;
+    for (let index = 0; index < input.items.length; index++) {
+      const item = input.items[index];
+      const warehouseId = lineWarehouses[index].warehouseId;
+      const reservation = this.assertLineConsumable(item, warehouseId);
+      const invoiceItemId = this.createInvoiceLine(invoiceId, item);
+      const sale = reservation
+        ? { consumption: this.consumeLineAgainstReservation(reservation, item), backdatedBeforeReceipt: false, firstReceiptDate: null, warnings: [] }
+        : this.consumeLineForSale(item, warehouseId, input.invoiceDate);
 
-      // S-1: the line names the reservation it fulfils. Validate BEFORE any
-      // write: an id for another item/warehouse/bin must not drain or consume
-      // anything. Reads are flag-independent, so this works flag-on and off.
-      const reservation = item.reservation_id !== undefined
-        ? StockReservationModel.getActiveById(item.reservation_id, this.db)
-        : undefined;
-      if (item.reservation_id !== undefined) {
-        if (!reservation) {
-          throw new BusinessRuleError(409, `Reservation ${item.reservation_id} is not active or does not exist`);
-        }
-        if (reservation.item_id !== item.item_id || reservation.warehouse_id !== warehouseId) {
-          throw new BusinessRuleError(409, `Reservation ${item.reservation_id} does not belong to this item and warehouse`);
-        }
-        if (reservation.quantity_reserved < item.quantity) {
-          throw new BusinessRuleError(409, `Reservation ${item.reservation_id} reserves only ${reservation.quantity_reserved}, but ${item.quantity} were sold`);
-        }
-      }
+      InvoiceModel.recordLineBinDraw(this.db, invoiceItemId, sale.consumption);
+      warnings.push(...sale.warnings);
+      backdatedBeforeReceipt = this.appendLineWarnings(
+        item, input.invoiceDate, sale.backdatedBeforeReceipt, sale.firstReceiptDate, warnings,
+      ) || backdatedBeforeReceipt;
 
-      const invoiceItemId = InvoiceModel.createInvoiceItem(this.db, invoiceId, {
-        item_id: item.item_id,
+      const recorded = this.recordLineMovement(
+        item, warehouseId, invoiceNo, input.invoiceDate, input.source, input.userId, sale.consumption,
+      );
+      cogsAmount += recorded.cogsAmount;
+      consumptions.push({ itemId: item.item_id, consumption: sale.consumption });
+      itemResults.push({
+        itemId: item.item_id,
         quantity: item.quantity,
-        unit_price: item.unit_price,
-        tax_rate: item.tax_rate,
-        discount_type: item.discount_type,
-        discount_value: item.discount_value,
-        amount: item.amount,
-        reservation_id: item.reservation_id,
+        unitPrice: item.unit_price,
+        amount: parseCurrency(item.quantity * item.unit_price),
+        warehouseId,
+        batchIds: recorded.batchIds,
       });
-
-      // S-1: a named reservation drains ITS OWN batch/bin; otherwise FIFO.
-      const { consumption, backdatedBeforeReceipt: backdatedLine, firstReceiptDate, warnings: stockWarnings } =
-        reservation
-          ? {
-              consumption: StockMovementModel.consumeAgainstReservation(reservation, item.quantity, this.db),
-              backdatedBeforeReceipt: false,
-              firstReceiptDate: null as string | null,
-              warnings: [] as string[],
-            }
-          : StockMovementModel.consumeForSale(item.item_id, warehouseId, item.quantity, this.db, input.invoiceDate);
-
-      // Every batched line records its exact per-bin draw, reserved or not:
-      // a void restores those bins, and a later return replays them. A line
-      // with no bin draw is the case the return form must ask the user about.
-      InvoiceModel.recordLineBinDraw(this.db, invoiceItemId, consumption);
-
-      // S-1: fulfil the named reservation by exactly the sold quantity — a
-      // partial sale leaves the remainder ACTIVE and reserved.
-      if (reservation) {
-        StockReservationModel.markConsumedPartial(this.db, reservation, item.quantity);
-      }
-      // BUG-013 R1/R2: damaged-bin and bin-under-coverage notes from the
-      // consume path ride the SAME warnings[] channel as ACCT-006 below.
-      warnings.push(...stockWarnings);
-      if (backdatedLine) {
-        backdatedBeforeReceipt = true;
-        const itemName = (this.db.prepare('SELECT item_name FROM items WHERE id = ?').get(item.item_id) as
-          | { item_name: string }
-          | undefined)?.item_name ?? `item ${item.item_id}`;
-        warnings.push(
-          `Item ${itemName}: invoice date ${input.invoiceDate} is before the item's first purchase receipt in this warehouse (${firstReceiptDate ?? 'unknown'}). ` +
-          `Stock was consumed from later receipts at their recorded cost — verify the documents.`
-        );
-      }
-      const batchIds: Array<number | null> = [];
-      for (const entry of consumption) {
-        StockMovementModel.recordMovement({
-          item_id: item.item_id,
-          warehouse_id: warehouseId,
-          movement_type: 'SALE',
-          quantity: -entry.consumed,
-          unit_cost: entry.unitCost,
-          reference_doctype: input.source === 'POS' ? 'POS' : 'INVOICE',
-          reference_docno: invoiceNo,
-          remarks: input.source === 'POS' ? `POS Sale: ${invoiceNo}` : `Sold via Invoice ${invoiceNo}`,
-          movement_date: input.invoiceDate,
-          batch_id: entry.batchId ?? undefined,
-        }, input.userId, this.db);
-        batchIds.push(entry.batchId);
-        cogsAmount += entry.consumed * entry.unitCost;
-      }
-      consumptions.push({ itemId: item.item_id, consumption });
-      itemResults.push({ itemId: item.item_id, quantity: item.quantity, unitPrice: item.unit_price, amount: parseCurrency(item.quantity * item.unit_price), warehouseId, batchIds });
     }
 
     return { itemResults, consumptions, cogsAmount, warnings, backdatedBeforeReceipt };
