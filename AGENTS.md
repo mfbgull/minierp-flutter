@@ -148,5 +148,6 @@ Plan: [`.omo/plans/fallow-crap-cleanup-2026-10-22.md`](.omo/plans/fallow-crap-cl
   `scripts/check.sh --quick` passed; the final Fallow scan is structural 0, duplicate
   groups 4, health 145, with all eight D.1b targets absent. The Phase 3 commit audit and
   the working-tree gate both exit 0. Ledger D.1b and E are updated.
-- **Remaining:** the 64 original CRAP-only findings and 72 pre-existing newly reported
-  findings remain documented but were out of scope for this cleanup.
+- **Remaining:** the latest Fallow snapshot (2026-12-05) reports 56 functions above threshold,
+  including 16 production server findings. See [`audit/fallow-backlog-2026-12-05.md`](audit/fallow-backlog-2026-12-05.md).
+  Keep the gate `new-only`; do not change baselines or thresholds to hide findings.

@@ -13,6 +13,8 @@ Live documents used by development and CI:
   re-baseline.
 - `fallow-tools/` — helper scripts and captured Fallow snapshots referenced by
   the remediation ledgers.
+- `fallow-backlog-2026-12-05.md` — current measured Fallow backlog, linked to
+  tracking issue #35; dated snapshots are historical and are not directly comparable.
 
 `archive/` holds historical investigation reports, dated audit packages and
 patches. They are kept for reference and are not part of the development or

@@ -212,7 +212,7 @@ owner decision or a trigger.
 | **POS mandatory Idempotency-Key (stage 2)** | Key optional today. POS logs keyless writes but still accepts them. | Make the key mandatory when the POS client sends it on every financial write. Criterion 2 is in `audit/DECISIONS.md` (D19). |
 | **Older-build version-header telemetry** | Not built. `MIN_CLIENT_VERSION` warns but the server never rejects on version. | Build when an old build must be spotted in the field. `server/src/middleware/clientVersion.ts`. |
 | **`/api/mobile-invoices/*` keyless** | Keyless by design (D19, 2026-11-14). | Give it keys only if a mobile client is revived. Natural-key dedup was removed on purpose. |
-| **Fallow: 77 functions above threshold (2026-11-30 scan)** | Measured and ordered in `audit/fallow-backlog-2026-11-30.md`. Top three are issues #53–#55. | Work through them as touched. Gate stays `new-only`, no baseline change (D20, #35). |
+| **Fallow: 56 functions above threshold (2026-12-05 scan)** | Measured and ordered in `audit/fallow-backlog-2026-12-05.md`. Issues #53–#55 are closed; 16 production server findings remain in the current snapshot. | Work through them as touched or separately prioritized. Gate stays `new-only`, no baseline change (D20, #35). |
 | **BUG-011 — 3 suites hang ~11.6 h under local `--coverage`** | Pass on CI. | Fix the cover-local hang, or always run those suites without coverage. |
 | **DEPLOY-1 historical backfill** | Closed: not needed, the data was disposable. | Re-opened only if `section 2` finds a gap on real data. |
 | **Two legacy stock-drift rows (items 1 and 2)** | Found on the 2026-11-15 restore test of dummy data. Left unrepaired. | Gone with the dev reset. Re-check on the first real snapshot (`section 3`). |
