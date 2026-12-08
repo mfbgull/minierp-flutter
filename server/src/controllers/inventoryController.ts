@@ -1079,27 +1079,64 @@ function cancelPhysicalCount(req: AuthRequest, res: Response): void {
  * corrections reverse the original adjustment (stock + GL) and re-apply
  * the recounted quantities in one transaction.
  */
+type PhysicalCountCorrectionInput = {
+  item_id: number;
+  counted_quantity: number;
+};
+
+function parsePhysicalCountCorrections(value: unknown): PhysicalCountCorrectionInput[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const corrections: PhysicalCountCorrectionInput[] = [];
+  for (const correction of value) {
+    if (
+      typeof correction !== 'object' || correction === null ||
+      !('item_id' in correction) || !('counted_quantity' in correction) ||
+      typeof correction.item_id !== 'number' || !Number.isSafeInteger(correction.item_id) || correction.item_id <= 0 ||
+      typeof correction.counted_quantity !== 'number' || !Number.isFinite(correction.counted_quantity) || correction.counted_quantity < 0
+    ) return null;
+    corrections.push({ item_id: correction.item_id, counted_quantity: correction.counted_quantity });
+  }
+  return corrections;
+}
+
+function respondToPhysicalCountCorrectionError(error: unknown, res: Response): void {
+  const message = errorMessage(error) || String(error);
+  if (error instanceof BusinessRuleError) {
+    res.status(error.status).json({ error: message });
+    return;
+  }
+  const clientErrorMarkers = [
+    'not found',
+    'Only Completed',
+    'already been corrected',
+    'Cannot correct',
+    'required',
+    'snapshot row',
+    'Duplicate count correction item',
+  ];
+  if (clientErrorMarkers.some((marker) => message.includes(marker))) {
+    res.status(400).json({ error: message });
+    return;
+  }
+  logger.error('Correct physical count error:', error);
+  res.status(500).json({ error: message || 'Failed to correct count' });
+}
+
 function correctPhysicalCount(req: AuthRequest, res: Response): void {
   try {
     const countId = Number(req.params.id);
-    const corrections = req.body?.corrections;
-
-    if (!Array.isArray(corrections) || corrections.length === 0) {
+    const rawCorrections: unknown = req.body?.corrections;
+    if (!Array.isArray(rawCorrections) || rawCorrections.length === 0) {
       res.status(400).json({ error: 'corrections array with item_id and counted_quantity is required' });
       return;
     }
-    for (const c of corrections) {
-      if (typeof c.item_id !== 'number' || typeof c.counted_quantity !== 'number') {
-        res.status(400).json({ error: 'Each correction needs numeric item_id and counted_quantity' });
-        return;
-      }
+    const corrections = parsePhysicalCountCorrections(rawCorrections);
+    if (!corrections) {
+      res.status(400).json({ error: 'Each correction needs numeric item_id and counted_quantity' });
+      return;
     }
 
-    PhysicalCountModel.correctCount(
-      { countId, corrections },
-      req.user!.id,
-      db
-    );
+    PhysicalCountModel.correctCount({ countId, corrections }, req.user!.id, db);
 
     logCRUD(ActionType.ITEM_UPDATE, 'PhysicalCount', countId, `Corrected physical count (${corrections.length} item(s) recounted)`, req.user!.id);
     req.activityLogged = true;
@@ -1107,24 +1144,7 @@ function correctPhysicalCount(req: AuthRequest, res: Response): void {
     const count = PhysicalCountModel.getById(countId, db);
     res.json(count);
   } catch (error: unknown) {
-    const message = errorMessage(error) || String(error);
-    if (
-      message.includes('not found') ||
-      message.includes('Only Completed') ||
-      message.includes('already been corrected') ||
-      message.includes('Cannot correct') ||
-      message.includes('required') ||
-      message.includes('snapshot row')
-    ) {
-      res.status(400).json({ error: message });
-      return;
-    }
-    logger.error('Correct physical count error:', error);
-    if (error instanceof BusinessRuleError) {
-      res.status(error.status).json({ error: message });
-      return;
-    }
-    res.status(500).json({ error: message || 'Failed to correct count' });
+    respondToPhysicalCountCorrectionError(error, res);
   }
 }
 

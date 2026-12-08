@@ -116,6 +116,85 @@ const postedDebitOf = (referenceId: number): number => {
 };
 
 describe('Count correction workflow (Phase 4)', () => {
+  it('rejects empty correction lists and invalid quantities at the route', async () => {
+    const count = setup();
+    completeWith(count, 20);
+
+    const empty = await request(app)
+      .post(`/api/inventory/physical-counts/${count.countId}/correct`)
+      .set('Cookie', token)
+      .send({ corrections: [] });
+    expect(empty.status).toBe(400);
+
+    const invalid = await request(app)
+      .post(`/api/inventory/physical-counts/${count.countId}/correct`)
+      .set('Cookie', token)
+      .send({ corrections: [{ item_id: count.itemId, counted_quantity: -1 }] });
+    expect(invalid.status).toBe(400);
+  });
+
+  it('returns 400 when the count is not Completed', async () => {
+    const count = setup();
+    const res = await request(app)
+      .post(`/api/inventory/physical-counts/${count.countId}/correct`)
+      .set('Cookie', token)
+      .send({ corrections: [{ item_id: count.itemId, counted_quantity: 19 }] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/only completed/i);
+  });
+
+  it('preserves stock-layer safety refusals as HTTP 409', async () => {
+    const count = setup();
+    completeWith(count, 12);
+    const movement = db.prepare(`
+      SELECT id FROM stock_movements
+      WHERE reference_doctype = 'PhysicalCount'
+        AND reference_docno = (SELECT count_no FROM physical_counts WHERE id = ?)
+    `).get(count.countId) as { id: number };
+    db.prepare('DELETE FROM physical_count_layers WHERE movement_id = ?').run(movement.id);
+
+    const res = await request(app)
+      .post(`/api/inventory/physical-counts/${count.countId}/correct`)
+      .set('Cookie', token)
+      .send({ corrections: [{ item_id: count.itemId, counted_quantity: 18 }] });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/provenance/i);
+    const row = db.prepare('SELECT corrected_at FROM physical_counts WHERE id = ?')
+      .get(count.countId) as { corrected_at: string | null };
+    expect(row.corrected_at).toBeNull();
+  });
+
+  it('returns 400 for malformed correction entries instead of a server error', async () => {
+    const count = setup();
+    completeWith(count, 20);
+
+    const res = await request(app)
+      .post(`/api/inventory/physical-counts/${count.countId}/correct`)
+      .set('Cookie', token)
+      .send({ corrections: [null] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/each correction/i);
+  });
+
+  it('returns 400 when the request repeats an item correction', async () => {
+    const count = setup();
+    completeWith(count, 20);
+
+    const res = await request(app)
+      .post(`/api/inventory/physical-counts/${count.countId}/correct`)
+      .set('Cookie', token)
+      .send({ corrections: [
+        { item_id: count.itemId, counted_quantity: 19 },
+        { item_id: count.itemId, counted_quantity: 18 },
+      ] });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/duplicate/i);
+  });
+
   it('reverses the original adjustment and applies the corrected count', async () => {
     const count = setup();
     completeWith(count, 12); // original: shortage −8, GL shrinkage 80 @10
