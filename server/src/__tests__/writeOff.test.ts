@@ -175,6 +175,26 @@ describe('POST /api/inventory/expired/write-off', () => {
     expect(second.body.data[0].error).toContain('already written off');
   });
 
+  it('writes off a zero-cost batch without creating a zero-value journal entry', async () => {
+    const batchId = seedExpiredBatch({ batchNo: `WO-ZERO-${Date.now()}`, qty: 2, cost: 0 });
+
+    const res = await request(app)
+      .post('/api/inventory/expired/write-off')
+      .set('Cookie', authCookie)
+      .send({ batchIds: [batchId], reason: 'zero-value batch', glAccount: '7201' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data[0].value).toBe(0);
+    expect(res.body.data[0].journalEntryId).toBeNull();
+    expect(db.prepare('SELECT quantity_remaining FROM stock_batches WHERE id = ?').get(batchId))
+      .toEqual({ quantity_remaining: 0 });
+    expect(db.prepare(`
+      SELECT COUNT(*) AS n FROM journal_lines WHERE reference_type = 'WRITE_OFF' AND reference_id = (
+        SELECT id FROM stock_movements WHERE batch_id = ? AND movement_type = 'WRITE_OFF'
+      )
+    `).get(batchId)).toEqual({ n: 0 });
+  });
+
   it('validates body: batchIds, reason, glAccount hierarchy', async () => {
     const base = { batchIds: [1], reason: 'ok', glAccount: '7201' };
 

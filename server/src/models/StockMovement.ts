@@ -138,6 +138,23 @@ type LocationBatchRow = {
   qty_avail: number;
 };
 
+type WriteOffBatchArgs = {
+  batchId: number;
+  targetWarehouseId: number;
+  disposition: 'expired' | 'damaged';
+  reason: string;
+  lossAccountCode: string;
+};
+
+type WriteOffBatchRow = {
+  id: number;
+  batch_no: string;
+  item_id: number;
+  quantity_remaining: number;
+  unit_cost: number | null;
+  expiry_date: string | null;
+};
+
 /**
  * BUG-013 R1: the location statuses that may still be SOLD. DAMAGED stock is
  * sellable at scrap / reduced price, so it must be offered (with a warning the
@@ -1811,171 +1828,160 @@ class StockMovementModel {
    * Idempotency: refuses a batch that already has a WRITE_OFF movement.
    */
   static writeOffBatch(
-    args: {
-      batchId: number;
-      /** Warehouse the written-off batch ends up in: EXPIRED or DAMAGED. */
-      targetWarehouseId: number;
-      /**
-       * WO-002: 'expired' still requires a past expiry date; 'damaged'
-       * accepts any batch, so stock with no expiry at all can be written
-       * off after a damage transfer.
-       */
-      disposition: 'expired' | 'damaged';
-      reason: string;
-      lossAccountCode: string;
-    },
+    args: WriteOffBatchArgs,
     userId: number,
     db: Database.Database
   ): { movementNo: string; journalEntryId: number | null; transferred: boolean; qty: number; value: number } {
     const today = new Date().toISOString().split('T')[0];
+    return db.transaction(() => {
+      const batch = this.loadWriteOffBatch(args.batchId, db);
+      this.validateWriteOffBatch(batch, args.disposition, today, db);
+      const transfer = this.transferBatchToWriteOffWarehouse(batch, args, userId, db);
+      const target = this.loadWriteOffTarget(transfer.targetBatchId, batch.batch_no, db);
+      const value = roundCurrency(target.qty * target.unitCost);
+      const movement = this.recordWriteOffMovement(batch, transfer.targetBatchId, target, args, today, userId, db);
+      const journalEntryId = this.postWriteOffLoss(batch, target, args, movement.id, value, today, userId, db);
+      return { movementNo: movement.movement_no, journalEntryId, transferred: transfer.transferred, qty: target.qty, value };
+    })();
+  }
 
-    const run = db.transaction(() => {
-      const batch = db.prepare(`
-        SELECT id, batch_no, item_id, quantity_remaining,
-               unit_cost, expiry_date
-        FROM stock_batches WHERE id = ?
-      `).get(args.batchId) as {
-        id: number; batch_no: string; item_id: number;
-        quantity_remaining: number; unit_cost: number | null; expiry_date: string | null;
-      } | undefined;
+  private static loadWriteOffBatch(batchId: number, db: Database.Database): WriteOffBatchRow {
+    const batch = db.prepare(`
+      SELECT id, batch_no, item_id, quantity_remaining, unit_cost, expiry_date
+      FROM stock_batches WHERE id = ?
+    `).get(batchId) as WriteOffBatchRow | undefined;
+    if (!batch) throw new Error(`Batch ${batchId} not found`);
+    return batch;
+  }
 
-      if (!batch) throw new Error(`Batch ${args.batchId} not found`);
-      if (args.disposition === 'expired' && (!batch.expiry_date || batch.expiry_date >= today)) {
-        throw new Error(`Batch ${batch.batch_no} is not expired (expiry ${batch.expiry_date ?? 'none'})`);
-      }
+  private static validateWriteOffBatch(
+    batch: WriteOffBatchRow,
+    disposition: WriteOffBatchArgs['disposition'],
+    today: string,
+    db: Database.Database
+  ): void {
+    if (disposition === 'expired' && (!batch.expiry_date || batch.expiry_date >= today)) {
+      throw new Error(`Batch ${batch.batch_no} is not expired (expiry ${batch.expiry_date ?? 'none'})`);
+    }
+    if (this.hasWriteOffMovement(batch.id, db)) {
+      throw new Error(`Batch ${batch.batch_no} is already written off`);
+    }
+  }
 
-      // Idempotency first: a written-off batch has zero physical stock in
-      // every bin, so the warehouse lookup below would report "no stock in any
-      // location" instead of the real reason the retry must fail.
-      if (db.prepare(`
-        SELECT 1 FROM stock_movements
-        WHERE movement_type = 'WRITE_OFF' AND batch_id = ? LIMIT 1
-      `).get(batch.id)) {
-        throw new Error(`Batch ${batch.batch_no} is already written off`);
-      }
+  private static hasWriteOffMovement(batchId: number, db: Database.Database): boolean {
+    return db.prepare(`
+      SELECT 1 FROM stock_movements
+      WHERE movement_type = 'WRITE_OFF' AND batch_id = ? LIMIT 1
+    `).get(batchId) !== undefined;
+  }
 
-      // 1. Auto-transfer to the disposition warehouse when the batch is
-      //    still elsewhere (EXPIRY_TRANSFER for expired, DAMAGE_TRANSFER
-      //    for damaged — each keeps its own movement-type audit trail).
-      let targetBatchId = batch.id;
-      let transferred = false;
-      const sourceWarehouseId = this.batchWarehouseId(batch.id, db);
-      if (sourceWarehouseId === null) {
-        // A consumed batch keeps a zeroed bin, so this means the batch has no
-        // bin at all — a data defect, not a transfer condition.
-        throw new Error(`Batch ${batch.batch_no} has no stock in any location`);
-      }
-      if (sourceWarehouseId !== args.targetWarehouseId) {
-        const transfer = args.disposition === 'damaged'
-          ? this.recordDamageTransfer(
-              { batchId: batch.id, toWarehouseId: args.targetWarehouseId },
-              userId,
-              db
-            )
-          : this.recordExpiryTransfer(
-              { batchId: batch.id, toWarehouseId: args.targetWarehouseId },
-              userId,
-              db
-            );
-        targetBatchId = transfer.mirrorBatchId;
-        transferred = true;
-      }
+  private static transferBatchToWriteOffWarehouse(
+    batch: WriteOffBatchRow,
+    args: WriteOffBatchArgs,
+    userId: number,
+    db: Database.Database
+  ): { targetBatchId: number; transferred: boolean } {
+    const sourceWarehouseId = this.batchWarehouseId(batch.id, db);
+    if (sourceWarehouseId === null) {
+      throw new Error(`Batch ${batch.batch_no} has no stock in any location`);
+    }
+    if (sourceWarehouseId === args.targetWarehouseId) return { targetBatchId: batch.id, transferred: false };
 
-      // After an auto-transfer the mirrored batch is the one carrying the
-      // stock, so it needs the same check. The source was already checked.
-      if (transferred && db.prepare(`
-        SELECT 1 FROM stock_movements
-        WHERE movement_type = 'WRITE_OFF' AND batch_id = ? LIMIT 1
-      `).get(targetBatchId)) {
-        throw new Error(`Batch ${batch.batch_no} is already written off`);
-      }
+    const transfer = args.disposition === 'damaged'
+      ? this.recordDamageTransfer({ batchId: batch.id, toWarehouseId: args.targetWarehouseId }, userId, db)
+      : this.recordExpiryTransfer({ batchId: batch.id, toWarehouseId: args.targetWarehouseId }, userId, db);
+    if (this.hasWriteOffMovement(transfer.mirrorBatchId, db)) {
+      throw new Error(`Batch ${batch.batch_no} is already written off`);
+    }
+    return { targetBatchId: transfer.mirrorBatchId, transferred: true };
+  }
 
-      const target = db.prepare(`
-        SELECT quantity_remaining, unit_cost FROM stock_batches WHERE id = ?
-      `).get(targetBatchId) as { quantity_remaining: number; unit_cost: number | null };
-      const qty = roundQty(Number(target.quantity_remaining));
-      if (!Number.isFinite(qty) || qty <= 0) {
-        throw new Error(`Batch ${batch.batch_no} has no remaining quantity to write off`);
-      }
-      // WO-001: money, not quantity, precision. Use the batch's exact unit cost
-      // and round the VALUE to currency precision (2dp) - rounding the unit cost
-      // to 3dp first overstated e.g. 1,000 x 1.23456 as 1,235.00 instead of 1,234.56.
-      const unitCost = Number(target.unit_cost ?? 0);
-      const value = roundCurrency(qty * unitCost);
+  private static loadWriteOffTarget(
+    batchId: number,
+    batchNo: string,
+    db: Database.Database
+  ): { qty: number; unitCost: number } {
+    const target = db.prepare(`
+      SELECT quantity_remaining, unit_cost FROM stock_batches WHERE id = ?
+    `).get(batchId) as { quantity_remaining: number; unit_cost: number | null };
+    const qty = roundQty(Number(target.quantity_remaining));
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new Error(`Batch ${batchNo} has no remaining quantity to write off`);
+    }
+    return { qty, unitCost: Number(target.unit_cost ?? 0) };
+  }
 
-      // 2. WRITE_OFF movement (negative qty at the EXPIRED warehouse).
-      const remarks = `[WRITE_OFF] reason=${args.reason} gl=${args.lossAccountCode} batch=${batch.batch_no}`;
+  private static recordWriteOffMovement(
+    batch: WriteOffBatchRow,
+    targetBatchId: number,
+    target: { qty: number; unitCost: number },
+    args: WriteOffBatchArgs,
+    today: string,
+    userId: number,
+    db: Database.Database
+  ): { id: number; movement_no: string } {
+    const remarks = `[WRITE_OFF] reason=${args.reason} gl=${args.lossAccountCode} batch=${batch.batch_no}`;
+    // Zero bins before recordMovement refreshes stock mirrors. Repeat after
+    // batch zeroing because mirror synchronization is gated by a feature flag.
+    db.prepare(`
+      UPDATE batch_stock_by_location
+      SET quantity_physical = 0, quantity_available = 0, updated_at = CURRENT_TIMESTAMP
+      WHERE batch_id = ?
+    `).run(targetBatchId);
+    const movement = this.recordMovement({
+      item_id: batch.item_id,
+      warehouse_id: args.targetWarehouseId,
+      movement_type: 'WRITE_OFF',
+      quantity: -target.qty,
+      unit_cost: target.unitCost || undefined,
+      reference_doctype: 'WRITE_OFF',
+      reference_docno: batch.batch_no,
+      remarks,
+      batch_id: targetBatchId,
+      movement_date: today,
+    }, userId, db);
+    db.prepare('UPDATE stock_batches SET quantity_remaining = 0 WHERE id = ?').run(targetBatchId);
+    db.prepare(`
+      UPDATE batch_stock_by_location
+      SET quantity_physical = 0, quantity_available = 0, updated_at = CURRENT_TIMESTAMP
+      WHERE batch_id = ?
+    `).run(targetBatchId);
+    return movement;
+  }
 
-      // D31: zero the bin BEFORE the movement, so the mirror refresh inside
-      // recordMovement reads 0 and cannot leave the written-off quantity in
-      // stock_balances after the batch row is zeroed below.
-      db.prepare(`
-        UPDATE batch_stock_by_location
-        SET quantity_physical = 0, quantity_available = 0, updated_at = CURRENT_TIMESTAMP
-        WHERE batch_id = ?
-      `).run(targetBatchId);
-
-      const movement = this.recordMovement({
-        item_id: batch.item_id,
-        warehouse_id: args.targetWarehouseId,
-        movement_type: 'WRITE_OFF',
-        quantity: -qty,
-        unit_cost: unitCost || undefined,
-        reference_doctype: 'WRITE_OFF',
-        reference_docno: batch.batch_no,
-        remarks,
-        batch_id: targetBatchId,
-        movement_date: today
-      }, userId, db);
-
-      // Zero the written-off batch (the caller's responsibility per the
-      // stock_batches ownership rule — recordMovement never writes it).
-      db.prepare(`UPDATE stock_batches SET quantity_remaining = 0 WHERE id = ?`).run(targetBatchId);
-
-      // BUG-013: the batch-level zeroing above is UNGATED, so the location
-      // mirror must be zeroed unconditionally too. recordMovement only resyncs
-      // the extension columns when the flag is on, so with the flag off this
-      // batch would keep a location row claiming stock that no longer exists.
-      db.prepare(`
-        UPDATE batch_stock_by_location
-        SET quantity_physical = 0, quantity_available = 0, updated_at = CURRENT_TIMESTAMP
-        WHERE batch_id = ?
-      `).run(targetBatchId);
-
-      // 3. GL posting: Dr <loss> / Cr inventory_asset at batch cost.
-      const postWriteOffLoss = (): number | null => {
-        let journalEntryId: number | null = null;
-        if (value > 0) {
-          const lossAcct = db.prepare(
-            `SELECT id, code, text_code FROM chart_of_accounts WHERE code = ?`
-          ).get(args.lossAccountCode) as { id: number; code: string; text_code: string | null } | undefined;
-          if (!lossAcct || !lossAcct.text_code) {
-            throw new Error(`Loss account ${args.lossAccountCode} not found in chart of accounts`);
-          }
-          journalEntryId = AccountingService.postLegacyStockEntry(db, {
-            referenceType: 'WRITE_OFF',
-            referenceId: movement.id,
-            entryDate: today,
-            description: `Write-off: ${qty} unit(s) of batch ${batch.batch_no} — ${args.reason}`,
-            debitTextCode: lossAcct.text_code,
-            creditTextCode: 'inventory_asset',
-            amount: value,
-            createdBy: userId
-          });
-          db.prepare(`
-            UPDATE stock_movements
-            SET financial_value = ?, financial_posted = TRUE, journal_entry_id = ?
-            WHERE id = ?
-          `).run(value, journalEntryId, movement.id);
-        }
-        return journalEntryId;
-      };
-      const journalEntryId = postWriteOffLoss();
-
-      return { movementNo: movement.movement_no, journalEntryId, transferred, qty, value };
+  private static postWriteOffLoss(
+    batch: WriteOffBatchRow,
+    target: { qty: number; unitCost: number },
+    args: WriteOffBatchArgs,
+    movementId: number,
+    value: number,
+    today: string,
+    userId: number,
+    db: Database.Database
+  ): number | null {
+    if (value <= 0) return null;
+    const lossAcct = db.prepare(
+      'SELECT id, code, text_code FROM chart_of_accounts WHERE code = ?'
+    ).get(args.lossAccountCode) as { id: number; code: string; text_code: string | null } | undefined;
+    if (!lossAcct || !lossAcct.text_code) {
+      throw new Error(`Loss account ${args.lossAccountCode} not found in chart of accounts`);
+    }
+    const journalEntryId = AccountingService.postLegacyStockEntry(db, {
+      referenceType: 'WRITE_OFF',
+      referenceId: movementId,
+      entryDate: today,
+      description: `Write-off: ${target.qty} unit(s) of batch ${batch.batch_no} — ${args.reason}`,
+      debitTextCode: lossAcct.text_code,
+      creditTextCode: 'inventory_asset',
+      amount: value,
+      createdBy: userId,
     });
-
-    return run();
+    db.prepare(`
+      UPDATE stock_movements
+      SET financial_value = ?, financial_posted = TRUE, journal_entry_id = ?
+      WHERE id = ?
+    `).run(value, journalEntryId, movementId);
+    return journalEntryId;
   }
 
   /**
