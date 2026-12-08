@@ -684,11 +684,106 @@ function getStockMovement(req: Request, res: Response): void {
   }
 }
 
+type StockMovementCreateResult = { id: number; movement_no: string };
+
+function hasRequiredStockMovementFields(body: Record<string, unknown>): boolean {
+  const { item_id, warehouse_id, quantity, movement_type } = body;
+  return Boolean(item_id && warehouse_id && quantity && movement_type);
+}
+
+function assertStockMovementDate(movementDate: unknown): void {
+  if (movementDate !== undefined) {
+    AccountingService.assertDocumentDateNotFuture(String(movementDate), 'Stock movement');
+  }
+}
+
+function rejectInsufficientMovementStock(
+  itemId: number,
+  warehouseId: number,
+  quantity: number,
+  movementType: string,
+  res: Response,
+): boolean {
+  if (!['OUT', 'TRANSFER', 'ADJUSTMENT'].includes(movementType) || quantity >= 0) return false;
+  const currentStock = StockMovementModel.getBalance(itemId, warehouseId, db) as { quantity: number } | undefined;
+  const availableQty = currentStock?.quantity || 0;
+  if (availableQty >= Math.abs(quantity)) return false;
+
+  res.status(400).json({
+    error: 'Insufficient stock',
+    details: { available: availableQty, requested: Math.abs(quantity) },
+  });
+  return true;
+}
+
+function recordStockMovementRequest(
+  req: AuthRequest,
+  movementType: string,
+  quantity: number,
+): StockMovementCreateResult[] {
+  const useBatchConsumption = ['SALE', 'TRANSFER', 'ADJUSTMENT'].includes(movementType) && quantity < 0;
+  if (useBatchConsumption) {
+    return StockMovementModel.recordBatchMovement(req.body, req.user!.id, db);
+  }
+  return [StockMovementModel.recordMovement(req.body, req.user!.id, db)];
+}
+
+function completeStockMovementCreate(
+  req: AuthRequest,
+  res: Response,
+  itemId: number,
+  warehouseId: number,
+  movementType: string,
+  quantity: number,
+  results: StockMovementCreateResult[],
+  idempotencyKey: string | null,
+): void {
+  const item = ItemModel.getById(itemId, db);
+  const warehouse = WarehouseModel.getById(db, warehouseId);
+  const primaryResult = results[0];
+  if (idempotencyKey) {
+    claimIdempotencyKey(
+      db, STOCK_MOVEMENT_CREATE_SCOPE, idempotencyKey, hashRequestPayload(req.body), primaryResult.id,
+    );
+  }
+  logCRUD(
+    ActionType.STOCK_MOVEMENT,
+    'StockMovement',
+    primaryResult.id,
+    `${movementType}: ${quantity} ${item?.unit_of_measure || 'units'} of ${item?.item_name} at ${warehouse?.warehouse_name}${results.length > 1 ? ` (${results.length} batches)` : ''}`,
+    req.user!.id,
+    {
+      item_id: itemId,
+      item_code: item?.item_code,
+      warehouse_id: warehouseId,
+      warehouse_code: warehouse?.warehouse_code,
+      movement_type: movementType,
+      quantity,
+      batch_count: results.length,
+    },
+  );
+  req.activityLogged = true;
+  res.status(201).json(StockMovementModel.getById(primaryResult.id, db));
+}
+
+function sendStockMovementCreateError(error: unknown, res: Response): void {
+  if (error instanceof BusinessRuleError) {
+    res.status(error.status).json({ error: error.message });
+    return;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes('inside closed accounting period')) {
+    res.status(409).json({ error: message });
+    return;
+  }
+  logger.error('Create stock movement error:', error);
+  res.status(500).json({ error: 'Failed to create stock movement' });
+}
+
 function createStockMovement(req: AuthRequest, res: Response): void {
   try {
     const { item_id, warehouse_id, quantity, movement_type, movement_date } = req.body;
-
-    if (!item_id || !warehouse_id || !quantity || !movement_type) {
+    if (!hasRequiredStockMovementFields(req.body)) {
       res.status(400).json({ error: 'Item, warehouse, quantity, and movement type are required' });
       return;
     }
@@ -697,74 +792,17 @@ function createStockMovement(req: AuthRequest, res: Response): void {
     // must replay, never consume the same units twice.
     const idem = beginRequiredInventoryWrite(req, res, STOCK_MOVEMENT_CREATE_SCOPE);
     if (idem.done) return;
-    const start = { key: idem.key };
 
     // A movement date selects a period; it may not silently open a future one (PUR-005)
-    if (movement_date !== undefined) {
-      AccountingService.assertDocumentDateNotFuture(String(movement_date), 'Stock movement');
-    }
+    assertStockMovementDate(movement_date);
+    if (rejectInsufficientMovementStock(item_id, warehouse_id, quantity, movement_type, res)) return;
 
-    // Negative Stock Validation for Outgoing Movements
-    if (['OUT', 'TRANSFER', 'ADJUSTMENT'].includes(movement_type) && quantity < 0) {
-      const currentStock = StockMovementModel.getBalance(item_id, warehouse_id, db) as { quantity: number } | undefined;
-      const availableQty = currentStock?.quantity || 0;
-
-      if (availableQty < Math.abs(quantity)) {
-        res.status(400).json({
-          error: 'Insufficient stock',
-          details: {
-            available: availableQty,
-            requested: Math.abs(quantity)
-          }
-        });
-        return;
-      }
-    }
-
-    // Use batch-aware consumption for outgoing transfers and negative adjustments
-    const useBatchConsumption = ['SALE', 'TRANSFER', 'ADJUSTMENT'].includes(movement_type) && quantity < 0;
-
-    let results: Array<{ id: number; movement_no: string }>;
-
-    if (useBatchConsumption) {
-      results = StockMovementModel.recordBatchMovement(req.body, req.user!.id, db);
-    } else {
-      const r = StockMovementModel.recordMovement(req.body, req.user!.id, db);
-      results = [r];
-    }
-
-    const item = ItemModel.getById(item_id, db);
-    const warehouse = WarehouseModel.getById(db, warehouse_id);
-
-    // Log stock movement using activity logger (log the first/primary movement)
-    const primaryResult = results[0];
-    if (start.key) claimIdempotencyKey(db, STOCK_MOVEMENT_CREATE_SCOPE, start.key, hashRequestPayload(req.body), primaryResult.id);
-    logCRUD(ActionType.STOCK_MOVEMENT, 'StockMovement', primaryResult.id, `${movement_type}: ${quantity} ${item?.unit_of_measure || 'units'} of ${item?.item_name} at ${warehouse?.warehouse_name}${results.length > 1 ? ` (${results.length} batches)` : ''}`, req.user!.id, {
-      item_id,
-      item_code: item?.item_code,
-      warehouse_id,
-      warehouse_code: warehouse?.warehouse_code,
-      movement_type,
-      quantity,
-      batch_count: results.length
-    });
-    req.activityLogged = true;
-
-    // Return the first movement for backward compatibility
-    const firstMovement = StockMovementModel.getById(primaryResult.id, db);
-    res.status(201).json(firstMovement);
+    const results = recordStockMovementRequest(req, movement_type, quantity);
+    completeStockMovementCreate(
+      req, res, item_id, warehouse_id, movement_type, quantity, results, idem.key,
+    );
   } catch (error) {
-    if (error instanceof BusinessRuleError) {
-      res.status(error.status).json({ error: error.message });
-      return;
-    }
-    const message = error instanceof Error ? error.message : String(error);
-    if (message.includes('inside closed accounting period')) {
-      res.status(409).json({ error: message });
-      return;
-    }
-    logger.error('Create stock movement error:', error);
-    res.status(500).json({ error: 'Failed to create stock movement' });
+    sendStockMovementCreateError(error, res);
   }
 }
 

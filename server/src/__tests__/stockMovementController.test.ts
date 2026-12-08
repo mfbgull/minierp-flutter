@@ -25,10 +25,10 @@ describe('inventoryController.createStockMovement', () => {
     jest.restoreAllMocks();
   });
 
-  const post = (body: Record<string, unknown>) =>
+  const post = (body: Record<string, unknown>, key = `inv-${Date.now()}-${Math.floor(Math.random()*1e6)}`) =>
     request(app)
       .post('/api/inventory/stock-movements')
-      .set('Idempotency-Key', `inv-${Date.now()}-${Math.floor(Math.random()*1e6)}`)
+      .set('Idempotency-Key', key)
       .set('Cookie', cookie)
       .send(body);
 
@@ -129,20 +129,30 @@ describe('inventoryController.createStockMovement', () => {
     });
   });
 
-  it('records a normal incoming movement', async () => {
+  it('records an incoming movement and updates the stock balance exactly once on replay', async () => {
     const { itemId, warehouseId } = await fixture();
-
-    const res = await post({
+    const key = `inv-replay-${Date.now()}-${seq}`;
+    const body = {
       item_id: itemId,
       warehouse_id: warehouseId,
       quantity: 5,
       movement_type: 'IN',
       unit_cost: 10,
-    });
+    };
 
-    expect(res.status).toBe(201);
-    expect(res.body.quantity).toBe(5);
-    expect(res.body.movement_type).toBe('IN');
+    const first = await post(body, key);
+    const replay = await post(body, key);
+
+    expect(first.status).toBe(201);
+    expect(first.body.quantity).toBe(5);
+    expect(first.body.movement_type).toBe('IN');
+    expect(replay.status).toBe(201);
+    expect(replay.headers['x-idempotent-replay']).toBe('true');
+    expect(replay.body.id).toBe(first.body.id);
+    expect(db.prepare('SELECT quantity_physical FROM stock_balances WHERE item_id = ? AND warehouse_id = ?')
+      .get(itemId, warehouseId)).toEqual({ quantity_physical: 5 });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM stock_movements WHERE item_id = ? AND warehouse_id = ?')
+      .get(itemId, warehouseId)).toEqual({ count: 1 });
   });
 
   it('consumes multiple batches and logs the batch count', async () => {
