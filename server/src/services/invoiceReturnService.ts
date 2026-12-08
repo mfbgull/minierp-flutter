@@ -298,10 +298,58 @@ interface PostedSettlement {
  *
  * @returns line id -> chosen bin, for the lines that needed a choice only.
  */
+type ReturnBinLine = { invoice_item_id: number; item_id: number };
+type CountResult = { n: number };
+type ReturnBinRow = { id: number; warehouse_id: number; location_code: string };
+type SaleWarehouseRow = { warehouse_id: number };
+type ReturnBinLookups = {
+  drawCount: Database.Statement<[number], CountResult>;
+  batchedSaleCount: Database.Statement<[number, string], CountResult>;
+  saleWarehouse: Database.Statement<[number, string], SaleWarehouseRow>;
+  locationRow: Database.Statement<[number], ReturnBinRow>;
+};
+
+function resolveReturnBinForLine(
+  line: ReturnBinLine,
+  invoiceNo: string,
+  items: ProcessReturnInput['items'],
+  targetWarehouseId: number | null,
+  lookups: ReturnBinLookups,
+): number | null {
+  const recorded = lookups.drawCount.get(line.invoice_item_id)!.n;
+  if (recorded > 0) return null;
+  const batched = lookups.batchedSaleCount.get(line.item_id, invoiceNo)!.n;
+  if (batched === 0) return null;
+
+  const requested = items.find((i) => Number(i.invoice_item_id) === line.invoice_item_id)?.location_id;
+  const chosen = requested == null ? NaN : Number(requested);
+  if (!Number.isInteger(chosen) || chosen <= 0) {
+    throw new ReturnError(400,
+      `Line ${line.invoice_item_id} has no recorded bin draw; choose the bin to restock it into`);
+  }
+  const bin = lookups.locationRow.get(chosen);
+  if (!bin) {
+    throw new ReturnError(400, `Return bin ${chosen} does not exist`);
+  }
+  // Validate against the warehouse the user is restocking INTO (`warehouse_id`),
+  // because that is the warehouse whose bins the return form loaded. Without
+  // an explicit choice the goods go back to the dispatch warehouse, so that
+  // becomes the target. Comparing against the dispatch warehouse instead
+  // rejected a valid bin the form itself offered in another warehouse.
+  const dispatchedFrom = lookups.saleWarehouse.get(line.item_id, invoiceNo);
+  const effectiveTarget = targetWarehouseId ?? dispatchedFrom?.warehouse_id ?? null;
+  if (effectiveTarget != null && bin.warehouse_id !== effectiveTarget) {
+    throw new ReturnError(400,
+      `Return bin ${chosen} belongs to warehouse ${bin.warehouse_id}, ` +
+      `but the goods are restocked into warehouse ${effectiveTarget}`);
+  }
+  return bin.id;
+}
+
 function resolveReturnBins(
   db: Database.Database,
   invoiceNo: string,
-  lines: Array<{ invoice_item_id: number; item_id: number }>,
+  lines: ReturnBinLine[],
   items: ProcessReturnInput['items'],
   /** The warehouse the user chose to restock into, or null when not given. */
   targetWarehouseId: number | null,
@@ -312,47 +360,23 @@ function resolveReturnBins(
   // sale still drains `batch_stock_by_location` and records its draw, so this
   // refusal holds in both flag states: a line with no recorded draw is never
   // silently parked in the warehouse DEFAULT bin.
-  const drawCount = db.prepare(
-    'SELECT COUNT(*) AS n FROM invoice_item_bin_consumption WHERE invoice_item_id = ?');
-  const batchedSaleCount = db.prepare(`
-    SELECT COUNT(*) AS n FROM stock_movements
-    WHERE item_id = ? AND reference_docno = ? AND movement_type = 'SALE' AND batch_id IS NOT NULL`);
-  const saleWarehouse = db.prepare(`
-    SELECT warehouse_id FROM stock_movements
-    WHERE item_id = ? AND reference_docno = ? AND movement_type = 'SALE' AND batch_id IS NOT NULL
-    ORDER BY id LIMIT 1`);
-  const locationRow = db.prepare(
-    'SELECT id, warehouse_id, location_code FROM locations WHERE id = ?');
+  const lookups: ReturnBinLookups = {
+    drawCount: db.prepare<[number], CountResult>(
+      'SELECT COUNT(*) AS n FROM invoice_item_bin_consumption WHERE invoice_item_id = ?'),
+    batchedSaleCount: db.prepare<[number, string], CountResult>(`
+      SELECT COUNT(*) AS n FROM stock_movements
+      WHERE item_id = ? AND reference_docno = ? AND movement_type = 'SALE' AND batch_id IS NOT NULL`),
+    saleWarehouse: db.prepare<[number, string], SaleWarehouseRow>(`
+      SELECT warehouse_id FROM stock_movements
+      WHERE item_id = ? AND reference_docno = ? AND movement_type = 'SALE' AND batch_id IS NOT NULL
+      ORDER BY id LIMIT 1`),
+    locationRow: db.prepare<[number], ReturnBinRow>(
+      'SELECT id, warehouse_id, location_code FROM locations WHERE id = ?'),
+  };
 
   for (const line of lines) {
-    const recorded = (drawCount.get(line.invoice_item_id) as { n: number }).n;
-    if (recorded > 0) continue;
-    const batched = (batchedSaleCount.get(line.item_id, invoiceNo) as { n: number }).n;
-    if (batched === 0) continue;
-
-    const requested = items.find((i) => Number(i.invoice_item_id) === line.invoice_item_id)?.location_id;
-    const chosen = requested == null ? NaN : Number(requested);
-    if (!Number.isInteger(chosen) || chosen <= 0) {
-      throw new ReturnError(400,
-        `Line ${line.invoice_item_id} has no recorded bin draw; choose the bin to restock it into`);
-    }
-    const bin = locationRow.get(chosen) as { id: number; warehouse_id: number; location_code: string } | undefined;
-    if (!bin) {
-      throw new ReturnError(400, `Return bin ${chosen} does not exist`);
-    }
-    // Validate against the warehouse the user is restocking INTO (`warehouse_id`),
-    // because that is the warehouse whose bins the return form loaded. Without
-    // an explicit choice the goods go back to the dispatch warehouse, so that
-    // becomes the target. Comparing against the dispatch warehouse instead
-    // rejected a valid bin the form itself offered in another warehouse.
-    const dispatchedFrom = saleWarehouse.get(line.item_id, invoiceNo) as { warehouse_id: number } | undefined;
-    const effectiveTarget = targetWarehouseId ?? dispatchedFrom?.warehouse_id ?? null;
-    if (effectiveTarget != null && bin.warehouse_id !== effectiveTarget) {
-      throw new ReturnError(400,
-        `Return bin ${chosen} belongs to warehouse ${bin.warehouse_id}, ` +
-        `but the goods are restocked into warehouse ${effectiveTarget}`);
-    }
-    chosenBins.set(line.invoice_item_id, bin.id);
+    const binId = resolveReturnBinForLine(line, invoiceNo, items, targetWarehouseId, lookups);
+    if (binId !== null) chosenBins.set(line.invoice_item_id, binId);
   }
   return chosenBins;
 }
