@@ -269,6 +269,74 @@ function nextAdjBatchNo(db: Database.Database): string {
  * sourced batch at the ORIGINAL unit_cost so quantity and value are both
  * preserved faithfully.
  */
+function restoreBatchConsumption(
+  db: Database.Database,
+  lot: ConsumptionLot,
+  batchId: number,
+  withdrawalNo: string,
+  legacyDrawnOnce: Set<number>,
+): void {
+  const res = db.prepare(`
+    UPDATE stock_batches SET quantity_remaining = quantity_remaining + ? WHERE id = ?
+  `).run(lot.quantity, batchId);
+  if (res.changes === 0) {
+    throw new Error(
+      `Cannot reverse withdrawal ${withdrawalNo}: source batch #${batchId} of withdrawal ` +
+      `${withdrawalNo} no longer exists. Restore the batch or correct inventory manually first.`
+    );
+  }
+
+  // Return each quantity to the bin that lost it; only a lot with no recorded
+  // draw falls back to DEFAULT.
+  if (lot.bins.length > 0) {
+    for (const bin of lot.bins) {
+      StockMovementModel.mirrorBatchLocationDelta(
+        batchId, lot.warehouse_id, bin.quantity, db, bin.location_id,
+      );
+    }
+  } else if (!lot.binsRecorded && !legacyDrawnOnce.has(batchId)) {
+    legacyDrawnOnce.add(batchId);
+    StockMovementModel.mirrorBatchLocationDelta(batchId, lot.warehouse_id, lot.quantity, db);
+  }
+}
+
+function recreateLegacyBatch(db: Database.Database, lot: ConsumptionLot, withdrawalNo: string): number {
+  const quantity = lot.quantity;
+  const inserted = db.prepare(`
+    INSERT INTO stock_batches (
+      batch_no, item_id, source_type, source_id,
+      quantity_original, quantity_remaining, unit_cost, received_date
+    ) VALUES (?, ?, 'ADJUSTMENT', ?, ?, ?, ?, date('now'))
+  `).run(
+    nextAdjBatchNo(db), lot.item_id, withdrawalNo,
+    quantity, quantity, lot.unit_cost ?? 0,
+  );
+  const batchId = inserted.lastInsertRowid as number;
+  // The new batch needs its DEFAULT location row for the flag-on sellable query.
+  StockMovementModel.syncBatchStockByLocationForNewBatch(batchId, lot.warehouse_id, quantity, db);
+  return batchId;
+}
+
+function recordWithdrawalReversal(
+  db: Database.Database,
+  lot: ConsumptionLot,
+  batchId: number,
+  withdrawalNo: string,
+  userId: number,
+): void {
+  StockMovementModel.recordMovement({
+    item_id: lot.item_id,
+    warehouse_id: lot.warehouse_id,
+    movement_type: 'OWNER_WITHDRAWAL_REVERSAL',
+    quantity: lot.quantity,
+    unit_cost: lot.unit_cost ?? 0,
+    reference_doctype: 'OWNER_WITHDRAWAL_REVERSAL',
+    reference_docno: withdrawalNo,
+    remarks: `Reversal of withdrawal ${withdrawalNo}`,
+    batch_id: batchId,
+  }, userId, db);
+}
+
 function restoreConsumption(
   db: Database.Database,
   withdrawalId: number,
@@ -281,73 +349,15 @@ function restoreConsumption(
   // getConsumptionFromHistory below.
   const live = getLiveConsumption(db, withdrawalId);
   const lots = live.length > 0 ? live : getConsumptionFromHistory(db, withdrawalNo);
-
-  // Draw rows written before migration 134 carry no lot id. Those batches keep
-  // the earlier rule "replay the batch's draw exactly once", so a pre-134
-  // document does not double-count a batch drawn by two lines. Note this set is
-  // only reached for a 134 lot whose bin rows are missing; a document with no
-  // lot at all goes through getConsumptionFromHistory and restores to DEFAULT.
+  // Pre-134 bin rows have no lot id, so replay each batch's draw only once.
   const legacyDrawnOnce = new Set<number>();
 
   for (const lot of lots) {
-    const qty = lot.quantity;
-    const cost = lot.unit_cost ?? 0;
-
-    let batchId = lot.batch_id;
-    if (batchId !== null) {
-      const res = db.prepare(`
-        UPDATE stock_batches SET quantity_remaining = quantity_remaining + ? WHERE id = ?
-      `).run(qty, batchId);
-      if (res.changes === 0) {
-        throw new Error(
-          `Cannot reverse withdrawal ${withdrawalNo}: source batch #${batchId} of withdrawal ` +
-          `${withdrawalNo} no longer exists. Restore the batch or correct inventory manually first.`
-        );
-      }
-      // The consume moved the batch total AND the batch's bin rows, so the
-      // reversal must move both. Return each quantity to the bin that lost it;
-      // only a lot with no recorded draw falls back to DEFAULT.
-      if (lot.bins.length > 0) {
-        for (const b of lot.bins) {
-          StockMovementModel.mirrorBatchLocationDelta(
-            batchId, lot.warehouse_id, b.quantity, db, b.location_id,
-          );
-        }
-      } else if (!lot.binsRecorded && !legacyDrawnOnce.has(batchId)) {
-        legacyDrawnOnce.add(batchId);
-        StockMovementModel.mirrorBatchLocationDelta(batchId, lot.warehouse_id, qty, db);
-      }
-    } else {
-      // Legacy NULL-batch consumption — recreate a cost-faithful batch.
-      const inserted = db.prepare(`
-        INSERT INTO stock_batches (
-          batch_no, item_id, source_type, source_id,
-          quantity_original, quantity_remaining, unit_cost, received_date
-        ) VALUES (?, ?, 'ADJUSTMENT', ?, ?, ?, ?, date('now'))
-      `).run(
-        nextAdjBatchNo(db), lot.item_id, withdrawalNo,
-        qty, qty, cost
-      );
-      batchId = inserted.lastInsertRowid as number;
-      // BUG-013: the recreated batch needs its location row, or the flag-on
-      // sellable query cannot see it. (A brand-new batch, so the seed helper is
-      // the right call here — it also seeds the DEFAULT bin the movement below
-      // would otherwise find missing.)
-      StockMovementModel.syncBatchStockByLocationForNewBatch(batchId, lot.warehouse_id, qty, db);
-    }
-
-    // Positive (inbound) compensating movement; history untouched.
-    StockMovementModel.recordMovement({
-      item_id: lot.item_id,
-      warehouse_id: lot.warehouse_id,
-      movement_type: 'OWNER_WITHDRAWAL_REVERSAL',
-      quantity: qty,
-      unit_cost: cost,
-      reference_doctype: 'OWNER_WITHDRAWAL_REVERSAL',
-      reference_docno: withdrawalNo,
-      remarks: `Reversal of withdrawal ${withdrawalNo}`,
-      batch_id: batchId,
-    }, userId, db);
+    const batchId = lot.batch_id === null
+      ? recreateLegacyBatch(db, lot, withdrawalNo)
+      : lot.batch_id;
+    if (lot.batch_id !== null) restoreBatchConsumption(db, lot, batchId, withdrawalNo, legacyDrawnOnce);
+    recordWithdrawalReversal(db, lot, batchId, withdrawalNo, userId);
   }
 }
 
