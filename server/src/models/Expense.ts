@@ -151,6 +151,55 @@ function getById(db: Database.Database, id: number) {
   `).get(id);
 }
 
+function postEditedExpense(input: {
+  db: Database.Database;
+  id: number;
+  expenseNo: string;
+  wasGlWorthy: boolean;
+  willBeGlWorthy: boolean;
+  moneyChanged: boolean;
+  existingExpenseDate: string;
+  existingPaymentMethod: string;
+  newAmount: number;
+  newDate: string;
+  newMethod: string;
+  userId?: number;
+}): void {
+  const {
+    db, id, expenseNo, wasGlWorthy, willBeGlWorthy, moneyChanged,
+    existingExpenseDate, existingPaymentMethod, newAmount, newDate, newMethod, userId,
+  } = input;
+  if (!willBeGlWorthy || !((!wasGlWorthy && willBeGlWorthy) || (wasGlWorthy && moneyChanged))) return;
+
+  const cashCode = newMethod === 'Credit' ? '2115' : AccountingService._cashOrBankAccountCode(newMethod || 'cash');
+  const fundsAccount = AccountingService.getAccountByCode(db, cashCode);
+  if (!fundsAccount) {
+    throw new Error(`Chart of accounts is missing required account: ${cashCode}`);
+  }
+  AccountingService.postExpenseEntry(db, {
+    expenseId: id,
+    expenseNo,
+    amount: newAmount,
+    expenseDate: newDate,
+    paymentMethod: newMethod || undefined,
+    userId,
+  });
+  // ACCT-013: chronological suffix check. Moving an outflow earlier can
+  // overdraw a day between the new and old dates even when the balance
+  // at the new date and today both look fine. Credit expenses do not
+  // touch cash (assertSufficientFunds here only guarded the new date;
+  // the timeline strictly subsumes it).
+  if (existingPaymentMethod !== 'Credit') {
+    assertCashTimeline(db, {
+      paymentMethod: existingPaymentMethod || undefined,
+      fromDate: existingExpenseDate,
+    });
+  }
+  if (newMethod !== 'Credit') {
+    assertCashTimeline(db, { paymentMethod: newMethod, fromDate: newDate });
+  }
+}
+
 function update(db: Database.Database, id: number, data: UpdateExpenseDTO, opts?: { userId?: number }): void {
   const existing = getById(db, id) as Record<string, unknown> | undefined;
   if (!existing) throw new Error('Expense not found');
@@ -215,38 +264,20 @@ function update(db: Database.Database, id: number, data: UpdateExpenseDTO, opts?
       newStatus, id
     );
 
-    const postEditedExpense = (): void => {
-      if (willBeGlWorthy && ((!wasGlWorthy && willBeGlWorthy) || (wasGlWorthy && moneyChanged))) {
-        const cashCode = newMethod === 'Credit' ? '2115' : AccountingService._cashOrBankAccountCode(newMethod || 'cash');
-        const fundsAccount = AccountingService.getAccountByCode(db, cashCode);
-        if (!fundsAccount) {
-          throw new Error(`Chart of accounts is missing required account: ${cashCode}`);
-        }
-        AccountingService.postExpenseEntry(db, {
-          expenseId: id,
-          expenseNo: String(existing.expense_no),
-          amount: newAmount,
-          expenseDate: newDate,
-          paymentMethod: newMethod || undefined,
-          userId: opts?.userId,
-        });
-        // ACCT-013: chronological suffix check. Moving an outflow earlier can
-        // overdraw a day between the new and old dates even when the balance
-        // at the new date and today both look fine. Credit expenses do not
-        // touch cash (assertSufficientFunds here only guarded the new date;
-        // the timeline strictly subsumes it).
-        if (String(existing.payment_method ?? '') !== 'Credit') {
-          assertCashTimeline(db, {
-            paymentMethod: String(existing.payment_method ?? '') || undefined,
-            fromDate: String(existing.expense_date),
-          });
-        }
-        if (newMethod !== 'Credit') {
-          assertCashTimeline(db, { paymentMethod: newMethod, fromDate: newDate });
-        }
-      }
-    };
-    postEditedExpense();
+    postEditedExpense({
+      db,
+      id,
+      expenseNo: String(existing.expense_no),
+      wasGlWorthy,
+      willBeGlWorthy,
+      moneyChanged,
+      existingExpenseDate: String(existing.expense_date),
+      existingPaymentMethod: String(existing.payment_method ?? ''),
+      newAmount,
+      newDate,
+      newMethod,
+      userId: opts?.userId,
+    });
   })();
 }
 

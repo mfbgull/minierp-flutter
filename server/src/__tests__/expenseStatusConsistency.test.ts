@@ -149,6 +149,24 @@ describe('H5: expense aggregates follow GL-worthiness', () => {
     db.close();
   });
 
+  it('a non-money edit preserves the existing posted expense GL rows', () => {
+    const db = makeDb();
+    const id = addExpense(db, 'EXP-NM', 200, 'Recorded');
+    const before = db.prepare(`
+      SELECT id, debit, credit, line_date, voided
+      FROM journal_lines WHERE reference_type = 'EXPENSE' AND reference_id = ? ORDER BY id
+    `).all(id);
+
+    ExpenseModel.update(db, id, { description: 'Updated description' }, { userId: 1 });
+
+    const after = db.prepare(`
+      SELECT id, debit, credit, line_date, voided
+      FROM journal_lines WHERE reference_type = 'EXPENSE' AND reference_id = ? ORDER BY id
+    `).all(id);
+    expect(after).toEqual(before);
+    db.close();
+  });
+
   it('closed period blocks expense update', () => {
     const db = makeDb();
     const id = addExpense(db, 'EXP-CP', 200, 'Recorded');
