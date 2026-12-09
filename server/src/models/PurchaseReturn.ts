@@ -821,6 +821,197 @@ class PurchaseReturnModel {
   // Void — full reversal (stock + GL + credit note + auto-refund + ledger + audit)
   // ------------------------------------------------------------------
 
+  private static reversePurchaseReturnLine(
+    header: PurchaseReturnHeaderRow,
+    line: PurchaseReturnItemRow,
+    userId: number,
+    reason: string,
+    db: Database.Database,
+  ): void {
+    // Restore returned_quantity on the source document.
+    if (header.source_type === 'PURCHASE' && line.source_item_id) {
+      db.prepare(`UPDATE purchases SET returned_quantity = MAX(0, COALESCE(returned_quantity, 0) - ?) WHERE id = ?`)
+        .run(line.quantity, line.source_item_id);
+    } else if (line.source_item_id) {
+      db.prepare(`UPDATE purchase_order_items SET returned_quantity = MAX(0, COALESCE(returned_quantity, 0) - ?) WHERE id = ?`)
+        .run(line.quantity, line.source_item_id);
+    }
+
+    // Positive reversal movement — puts stock back (balances +
+    // current_stock handled by recordMovement). It posts NO GL leg, for
+    // the same reason as the create side: voidJournalLinesByReference
+    // below already reverses the PURCHASE_RETURN entry that credited
+    // 1200. Suppressing both sides keeps the pair symmetric — suppressing
+    // only create would leave the void debiting inventory twice.
+    const reversal = StockMovementModel.recordMovement({
+      item_id: line.item_id,
+      warehouse_id: header.warehouse_id,
+      movement_type: 'ADJUSTMENT',
+      quantity: line.quantity,
+      unit_cost: line.unit_cost,
+      skipAdjustmentFinancialPosting: true,
+      reference_doctype: header.return_type,
+      reference_docno: header.return_no,
+      skipBatchCreation: true,
+      remarks: `Voided return ${header.return_no}${reason ? ': ' + reason : ''}`,
+      movement_date: new Date().toISOString().split('T')[0],
+    }, userId, db);
+
+    // Track the reversal movement on the return header too.
+    db.prepare('UPDATE stock_movements SET purchase_return_id = ? WHERE id = ?')
+      .run(header.id, reversal.id);
+
+    // PRET-05 (task 4.4): restore EXACTLY the batches the return
+    // consumed (from purchase_return_batches) — not the newest layer.
+    // Falls back to the newest-layer restore only for legacy returns
+    // created before the consumption ledger existed.
+    const consumed = db.prepare(`
+      SELECT prb.batch_id, prb.quantity
+      FROM purchase_return_batches prb
+      WHERE prb.return_line_id = ?
+    `).all(line.id) as Array<{ batch_id: number; quantity: number }>;
+
+    if (consumed.length > 0) {
+      const restoreConsumedReturnBatch = (c: typeof consumed[number]): void => {
+        db.prepare(`UPDATE stock_batches SET quantity_remaining = MAX(0, quantity_remaining + ?) WHERE id = ?`)
+          .run(c.quantity, c.batch_id);
+        // BUG-014: restore to the recorded bin UNGATED, so the mirror moves
+        // with the batch above. Gating it left the bin behind when the flag
+        // was off. When no bin was recorded, fall back to the warehouse's
+        // DEFAULT bin — the same get-or-create the other fixed paths use.
+        const prb = db.prepare(`
+          SELECT location_id FROM purchase_return_batches
+          WHERE return_line_id = ? AND batch_id = ?
+          LIMIT 1
+        `).get(line.id, c.batch_id) as { location_id: number } | undefined;
+        if (prb?.location_id) {
+          const locRow = db.prepare(`
+            SELECT id FROM locations WHERE warehouse_id = ? AND location_code = 'DEFAULT' LIMIT 1
+          `).get(header.warehouse_id) as { id: number } | undefined;
+          // Reuse the row's bin when it still exists; otherwise DEFAULT.
+          const targetLocationId = (db.prepare('SELECT id FROM locations WHERE id = ?')
+            .get(prb.location_id) as { id: number } | undefined)
+            ? prb.location_id
+            : locRow?.id;
+          if (targetLocationId) {
+            db.prepare(`
+              INSERT INTO batch_stock_by_location (batch_id, location_id, quantity_physical, quantity_reserved, quantity_available)
+              VALUES (?, ?, ?, 0, ?)
+              ON CONFLICT(batch_id, location_id) DO UPDATE SET
+                quantity_physical = quantity_physical + excluded.quantity_physical,
+                quantity_available = quantity_available + excluded.quantity_available
+            `).run(c.batch_id, targetLocationId, c.quantity, c.quantity);
+          }
+        } else {
+          StockMovementModel.mirrorBatchLocationDelta(c.batch_id, header.warehouse_id, c.quantity, db);
+        }
+      };
+      for (const c of consumed) {
+        restoreConsumedReturnBatch(c);
+      }
+    } else {
+      const restoreLegacyReturnStock = (): void => {
+        const latest = db.prepare(`
+          SELECT id FROM stock_batches
+          WHERE item_id = ? AND warehouse_id = ?
+          ORDER BY received_date DESC, id DESC
+          LIMIT 1
+        `).get(line.item_id, header.warehouse_id) as { id: number } | undefined;
+        if (latest) {
+          db.prepare(`UPDATE stock_batches SET quantity_remaining = quantity_remaining + ? WHERE id = ?`)
+            .run(line.quantity, latest.id);
+          // BUG-014: the legacy path has no recorded bin, so create/credit
+          // the warehouse DEFAULT bin ungated, matching the batch write.
+          StockMovementModel.mirrorBatchLocationDelta(latest.id, header.warehouse_id, line.quantity, db);
+        }
+      };
+      restoreLegacyReturnStock();
+    }
+
+    // D31: the reversal movement refreshed the mirror before the bins came
+    // back. Refresh it again now that the bins hold the restored units.
+    StockMovementModel.syncStockBalancesExtension(line.item_id, header.warehouse_id, db);
+  }
+
+  private static reversePurchaseReturnCreditNote(
+    header: PurchaseReturnHeaderRow,
+    userId: number,
+    db: Database.Database,
+  ): void {
+    if (!header.credit_note_id) return;
+      // PRET-002: the return's refund claim must be receipt-free before
+      // the return can void — the receipts collected real cash that
+      // only their own reversal can unwind.
+      const claim = SupplierRefundClaimModel.getByReturnId(header.id, db);
+      if (claim) {
+        const liveReceipts = SupplierRefundClaimModel.liveReceiptCount(claim.id, db);
+        if (liveReceipts > 0) {
+          throw new BusinessRuleError(
+            409,
+            `Return ${header.return_no} cannot be voided — its refund claim ${claim.claim_no} has ` +
+            `${liveReceipts} recorded receipt(s). Void the refund receipts first.`,
+          );
+        }
+        SupplierRefundClaimModel.cancel(
+          claim.id, userId,
+          `Purchase return ${header.return_no} voided`,
+          db,
+        );
+      }
+
+      // PRET-001: legacy refunds recorded directly against this credit
+      // note (before claims existed, no allocation) reverse with the
+      // note so `Dr Cash / Cr AP` is not left posted for goods the
+      // business no longer returned.
+      const liveRefunds = db.prepare(`
+        SELECT id FROM supplier_refunds
+        WHERE credit_note_id = ? AND status = 'POSTED'
+      `).all(header.credit_note_id) as Array<{ id: number }>;
+      for (const refund of liveRefunds) {
+        SupplierRefundModel.void(
+          refund.id,
+          userId,
+          `Purchase return ${header.return_no} voided`,
+          db
+        );
+      }
+
+      const note = db.prepare(`SELECT * FROM credit_notes WHERE id = ?`)
+        .get(header.credit_note_id) as { credit_no: string; amount: number; supplier_id: number | null; credit_date: string | null } | undefined;
+
+      if (note) {
+        // F-3 decision (Gull, Option A): the counter-entry carries the credit
+        // note's own document date, never "today". The GL lines of this
+        // return are voided at their own entry_date, so a today-dated ledger
+        // row would split the supplier ledger from the GL for every day
+        // between the return and the void. A legacy row without a credit_date
+        // falls back to the return date, which the guard above already holds
+        // open. Assert before any write so a closed period leaves no partial.
+        const voidDate = note.credit_date || header.return_date;
+        AccountingService.assertPeriodNotClosed(db, voidDate, `Credit note ${note.credit_no} void`);
+
+        db.prepare(`
+          UPDATE credit_notes SET status = 'VOIDED', voided_at = datetime('now'), voided_by = ? WHERE id = ?
+        `).run(userId, header.credit_note_id);
+
+        if (note.supplier_id) {
+          // Debit restores the supplier balance (credit note had reduced it).
+          SupplierLedgerModel.createEntry({
+            supplier_id: note.supplier_id,
+            transaction_date: voidDate,
+            transaction_type: 'CREDIT_NOTE_VOID',
+            reference_no: note.credit_no,
+            debit: note.amount,
+            credit: 0,
+            description: `Void credit note ${note.credit_no} (return ${header.return_no})`,
+          }, db);
+          // PRET-04 (task 4.3): rebuild the running balance chain after
+          // the voiding debit, same as every other createEntry site.
+          SupplierLedgerModel.rebuildBalances(note.supplier_id, db);
+        }
+      }
+  }
+
   static voidReturn(id: number, userId: number, reason: string, db: Database.Database): PurchaseReturnHeaderRow {
     const header = this.getById(id, db);
     if (!header) throw new Error('Purchase return not found');
@@ -831,192 +1022,14 @@ class PurchaseReturnModel {
     const transaction = db.transaction(() => {
       const lines = header.items || [];
 
-      const reversePurchaseReturnLine = (line: typeof lines[number]): void => {
-        // Restore returned_quantity on the source document.
-        if (header.source_type === 'PURCHASE' && line.source_item_id) {
-          db.prepare(`UPDATE purchases SET returned_quantity = MAX(0, COALESCE(returned_quantity, 0) - ?) WHERE id = ?`)
-            .run(line.quantity, line.source_item_id);
-        } else if (line.source_item_id) {
-          db.prepare(`UPDATE purchase_order_items SET returned_quantity = MAX(0, COALESCE(returned_quantity, 0) - ?) WHERE id = ?`)
-            .run(line.quantity, line.source_item_id);
-        }
-
-        // Positive reversal movement — puts stock back (balances +
-        // current_stock handled by recordMovement). It posts NO GL leg, for
-        // the same reason as the create side: voidJournalLinesByReference
-        // below already reverses the PURCHASE_RETURN entry that credited
-        // 1200. Suppressing both sides keeps the pair symmetric — suppressing
-        // only create would leave the void debiting inventory twice.
-        const reversal = StockMovementModel.recordMovement({
-          item_id: line.item_id,
-          warehouse_id: header.warehouse_id,
-          movement_type: 'ADJUSTMENT',
-          quantity: line.quantity,
-          unit_cost: line.unit_cost,
-          skipAdjustmentFinancialPosting: true,
-          reference_doctype: header.return_type,
-          reference_docno: header.return_no,
-          skipBatchCreation: true,
-          remarks: `Voided return ${header.return_no}${reason ? ': ' + reason : ''}`,
-          movement_date: new Date().toISOString().split('T')[0],
-        }, userId, db);
-
-        // Track the reversal movement on the return header too.
-        db.prepare('UPDATE stock_movements SET purchase_return_id = ? WHERE id = ?')
-          .run(id, reversal.id);
-
-        // PRET-05 (task 4.4): restore EXACTLY the batches the return
-        // consumed (from purchase_return_batches) — not the newest layer.
-        // Falls back to the newest-layer restore only for legacy returns
-        // created before the consumption ledger existed.
-        const consumed = db.prepare(`
-          SELECT prb.batch_id, prb.quantity
-          FROM purchase_return_batches prb
-          WHERE prb.return_line_id = ?
-        `).all(line.id) as Array<{ batch_id: number; quantity: number }>;
-
-        if (consumed.length > 0) {
-          const restoreConsumedReturnBatch = (c: typeof consumed[number]): void => {
-            db.prepare(`UPDATE stock_batches SET quantity_remaining = MAX(0, quantity_remaining + ?) WHERE id = ?`)
-              .run(c.quantity, c.batch_id);
-            // BUG-014: restore to the recorded bin UNGATED, so the mirror moves
-            // with the batch above. Gating it left the bin behind when the flag
-            // was off. When no bin was recorded, fall back to the warehouse's
-            // DEFAULT bin — the same get-or-create the other fixed paths use.
-            const prb = db.prepare(`
-              SELECT location_id FROM purchase_return_batches
-              WHERE return_line_id = ? AND batch_id = ?
-              LIMIT 1
-            `).get(line.id, c.batch_id) as { location_id: number } | undefined;
-            if (prb?.location_id) {
-              const locRow = db.prepare(`
-                SELECT id FROM locations WHERE warehouse_id = ? AND location_code = 'DEFAULT' LIMIT 1
-              `).get(header.warehouse_id) as { id: number } | undefined;
-              // Reuse the row's bin when it still exists; otherwise DEFAULT.
-              const targetLocationId = (db.prepare('SELECT id FROM locations WHERE id = ?')
-                .get(prb.location_id) as { id: number } | undefined)
-                ? prb.location_id
-                : locRow?.id;
-              if (targetLocationId) {
-                db.prepare(`
-                  INSERT INTO batch_stock_by_location (batch_id, location_id, quantity_physical, quantity_reserved, quantity_available)
-                  VALUES (?, ?, ?, 0, ?)
-                  ON CONFLICT(batch_id, location_id) DO UPDATE SET
-                    quantity_physical = quantity_physical + excluded.quantity_physical,
-                    quantity_available = quantity_available + excluded.quantity_available
-                `).run(c.batch_id, targetLocationId, c.quantity, c.quantity);
-              }
-            } else {
-              StockMovementModel.mirrorBatchLocationDelta(c.batch_id, header.warehouse_id, c.quantity, db);
-            }
-          };
-          for (const c of consumed) {
-            restoreConsumedReturnBatch(c);
-          }
-        } else {
-          const restoreLegacyReturnStock = (): void => {
-            const latest = db.prepare(`
-              SELECT id FROM stock_batches
-              WHERE item_id = ? AND warehouse_id = ?
-              ORDER BY received_date DESC, id DESC
-              LIMIT 1
-            `).get(line.item_id, header.warehouse_id) as { id: number } | undefined;
-            if (latest) {
-              db.prepare(`UPDATE stock_batches SET quantity_remaining = quantity_remaining + ? WHERE id = ?`)
-                .run(line.quantity, latest.id);
-              // BUG-014: the legacy path has no recorded bin, so create/credit
-              // the warehouse DEFAULT bin ungated, matching the batch write.
-              StockMovementModel.mirrorBatchLocationDelta(latest.id, header.warehouse_id, line.quantity, db);
-            }
-          };
-          restoreLegacyReturnStock();
-        }
-
-        // D31: the reversal movement refreshed the mirror before the bins came
-        // back. Refresh it again now that the bins hold the restored units.
-        StockMovementModel.syncStockBalancesExtension(line.item_id, header.warehouse_id, db);
-      };
       for (const line of lines) {
-        reversePurchaseReturnLine(line);
+        this.reversePurchaseReturnLine(header, line, userId, reason, db);
       }
 
       // Reverse the GL entry (journal_lines voided by reference).
       AccountingService.voidJournalLinesByReference(db, 'PURCHASE_RETURN', id);
 
-      // Reverse the supplier credit note + ledger entry.
-      if (header.credit_note_id) {
-        // PRET-002: the return's refund claim must be receipt-free before
-        // the return can void — the receipts collected real cash that
-        // only their own reversal can unwind.
-        const claim = SupplierRefundClaimModel.getByReturnId(id, db);
-        if (claim) {
-          const liveReceipts = SupplierRefundClaimModel.liveReceiptCount(claim.id, db);
-          if (liveReceipts > 0) {
-            throw new BusinessRuleError(
-              409,
-              `Return ${header.return_no} cannot be voided — its refund claim ${claim.claim_no} has ` +
-              `${liveReceipts} recorded receipt(s). Void the refund receipts first.`,
-            );
-          }
-          SupplierRefundClaimModel.cancel(
-            claim.id, userId,
-            `Purchase return ${header.return_no} voided`,
-            db,
-          );
-        }
-
-        // PRET-001: legacy refunds recorded directly against this credit
-        // note (before claims existed, no allocation) reverse with the
-        // note so `Dr Cash / Cr AP` is not left posted for goods the
-        // business no longer returned.
-        const liveRefunds = db.prepare(`
-          SELECT id FROM supplier_refunds
-          WHERE credit_note_id = ? AND status = 'POSTED'
-        `).all(header.credit_note_id) as Array<{ id: number }>;
-        for (const refund of liveRefunds) {
-          SupplierRefundModel.void(
-            refund.id,
-            userId,
-            `Purchase return ${header.return_no} voided`,
-            db
-          );
-        }
-
-        const note = db.prepare(`SELECT * FROM credit_notes WHERE id = ?`)
-          .get(header.credit_note_id) as { credit_no: string; amount: number; supplier_id: number | null; credit_date: string | null } | undefined;
-
-        if (note) {
-          // F-3 decision (Gull, Option A): the counter-entry carries the credit
-          // note's own document date, never "today". The GL lines of this
-          // return are voided at their own entry_date, so a today-dated ledger
-          // row would split the supplier ledger from the GL for every day
-          // between the return and the void. A legacy row without a credit_date
-          // falls back to the return date, which the guard above already holds
-          // open. Assert before any write so a closed period leaves no partial.
-          const voidDate = note.credit_date || header.return_date;
-          AccountingService.assertPeriodNotClosed(db, voidDate, `Credit note ${note.credit_no} void`);
-
-          db.prepare(`
-            UPDATE credit_notes SET status = 'VOIDED', voided_at = datetime('now'), voided_by = ? WHERE id = ?
-          `).run(userId, header.credit_note_id);
-
-          if (note.supplier_id) {
-            // Debit restores the supplier balance (credit note had reduced it).
-            SupplierLedgerModel.createEntry({
-              supplier_id: note.supplier_id,
-              transaction_date: voidDate,
-              transaction_type: 'CREDIT_NOTE_VOID',
-              reference_no: note.credit_no,
-              debit: note.amount,
-              credit: 0,
-              description: `Void credit note ${note.credit_no} (return ${header.return_no})`,
-            }, db);
-            // PRET-04 (task 4.3): rebuild the running balance chain after
-            // the voiding debit, same as every other createEntry site.
-            SupplierLedgerModel.rebuildBalances(note.supplier_id, db);
-          }
-        }
-      }
+      this.reversePurchaseReturnCreditNote(header, userId, db);
 
       db.prepare(`
         UPDATE purchase_returns
