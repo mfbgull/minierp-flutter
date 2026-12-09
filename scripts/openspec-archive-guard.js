@@ -93,47 +93,47 @@ function loadChangeTasks(opts) {
   return { changeDir, unchecked };
 }
 
-function main() {
+function archiveDecision(opts, unchecked) {
+  if (unchecked.length === 0) return { kind: 'archive' };
+  if (opts.forceIncomplete) {
+    return { kind: 'archive-incomplete', uncheckedCount: unchecked.length };
+  }
+  return { kind: 'refuse', uncheckedCount: unchecked.length };
+}
+
+function formatRefusal(change, unchecked) {
+  return (
+    `openspec-archive-guard: REFUSING to archive "${change}"\n\n` +
+    `  ${unchecked.length} unchecked task(s) in tasks.md:\n\n` +
+    unchecked.slice(0, HOW_MANY)
+      .map(({ n, line }) => `    tasks.md:${n}  ${line.trim()}`)
+      .join('\n') +
+    (unchecked.length > HOW_MANY ? `\n    … and ${unchecked.length - HOW_MANY} more` : '') +
+    `\n\n  A change is not done until its tasks are done. To archive anyway, you must\n` +
+    `  say why, and the reason is recorded in the change directory:\n\n` +
+    `    node scripts/openspec-archive-guard ${change} \\\n` +
+    `      --force-incomplete --reason "<why this is acceptable>"\n\n`
+  );
+}
+
+function reportRequestError(error) {
+  if (!(error instanceof UsageError) && !(error instanceof ChangeError)) throw error;
+  process.stderr.write(`openspec-archive-guard: ${error.message}\n`);
+  process.exit(error instanceof UsageError ? USAGE : UNVERIFIABLE);
+}
+
+function loadRequest(argv) {
   let opts;
-  let changeDir;
-  let unchecked;
   try {
-    opts = parseArgv(process.argv.slice(2));
-    ({ changeDir, unchecked } = loadChangeTasks(opts));
-  } catch (e) {
-    if (!(e instanceof UsageError) && !(e instanceof ChangeError)) throw e;
-    process.stderr.write(`openspec-archive-guard: ${e.message}\n`);
-    process.exit(e instanceof UsageError ? USAGE : UNVERIFIABLE);
+    opts = parseArgv(argv);
+    const { changeDir, unchecked } = loadChangeTasks(opts);
+    return { opts, changeDir, unchecked };
+  } catch (error) {
+    reportRequestError(error);
   }
+}
 
-  if (unchecked.length > 0 && !opts.forceIncomplete) {
-    process.stderr.write(
-      `openspec-archive-guard: REFUSING to archive "${opts.change}"\n\n` +
-      `  ${unchecked.length} unchecked task(s) in tasks.md:\n\n` +
-      unchecked.slice(0, HOW_MANY)
-        .map(({ n, line }) => `    tasks.md:${n}  ${line.trim()}`)
-        .join('\n') +
-      (unchecked.length > HOW_MANY ? `\n    … and ${unchecked.length - HOW_MANY} more` : '') +
-      `\n\n  A change is not done until its tasks are done. To archive anyway, you must\n` +
-      `  say why, and the reason is recorded in the change directory:\n\n` +
-      `    node scripts/openspec-archive-guard ${opts.change} \\\n` +
-      `      --force-incomplete --reason "<why this is acceptable>"\n\n`
-    );
-    process.exit(1);
-  }
-
-  const notesPath = unchecked.length > 0
-    ? appendArchiveNote(changeDir, opts.change, opts.reason, unchecked.length)
-    : null;
-
-  if (unchecked.length > 0) {
-    process.stderr.write(
-      `openspec-archive-guard: --force-incomplete acknowledged. ` +
-      `${unchecked.length} task(s) still unchecked; reason recorded in ` +
-      `${path.relative(REPO_ROOT, notesPath)}\n\n`
-    );
-  }
-
+function runArchive(opts) {
   const args = ['archive', opts.change, ...opts.passthrough];
   try {
     execFileSync('openspec', args, { cwd: REPO_ROOT, stdio: 'inherit' });
@@ -142,6 +142,26 @@ function main() {
   }
 }
 
+function main() {
+  const { opts, changeDir, unchecked } = loadRequest(process.argv.slice(2));
+  const decision = archiveDecision(opts, unchecked);
+  if (decision.kind === 'refuse') {
+    process.stderr.write(formatRefusal(opts.change, unchecked));
+    process.exit(1);
+  }
+
+  if (decision.kind === 'archive-incomplete') {
+    const notesPath = appendArchiveNote(changeDir, opts.change, opts.reason, decision.uncheckedCount);
+    process.stderr.write(
+      `openspec-archive-guard: --force-incomplete acknowledged. ` +
+      `${decision.uncheckedCount} task(s) still unchecked; reason recorded in ` +
+      `${path.relative(REPO_ROOT, notesPath)}\n\n`
+    );
+  }
+
+  runArchive(opts);
+}
+
 if (require.main === module) main();
 
-module.exports = { parseArgv, findUnchecked, UNCHECKED, CHECKED };
+module.exports = { parseArgv, findUnchecked, archiveDecision, formatRefusal, UNCHECKED, CHECKED };

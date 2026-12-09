@@ -54,6 +54,27 @@ function stubCli(root) {
   return { bin, PATH: `${bin}:${process.env.PATH}` };
 }
 
+// ── orchestration decisions ────────────────────────────────────────────────
+test('classifies archive requests without changing their options', () => {
+  const { archiveDecision } = require(GUARD);
+  assert.deepStrictEqual(archiveDecision({ forceIncomplete: false }, []), { kind: 'archive' });
+  assert.deepStrictEqual(archiveDecision({ forceIncomplete: false }, [{ n: 3 }, { n: 4 }]), {
+    kind: 'refuse', uncheckedCount: 2,
+  });
+  assert.deepStrictEqual(archiveDecision({ forceIncomplete: true }, [{ n: 3 }]), {
+    kind: 'archive-incomplete', uncheckedCount: 1,
+  });
+});
+
+test('formats refusal details with the existing five-line limit', () => {
+  const { formatRefusal } = require(GUARD);
+  const lines = Array.from({ length: 6 }, (_, i) => ({ n: i + 2, line: `- [ ] task ${i + 1}` }));
+  const message = formatRefusal('change-a', lines);
+  assert.match(message, /REFUSING to archive "change-a"/);
+  assert.match(message, /tasks.md:2  - \[ \] task 1/);
+  assert.match(message, /… and 1 more/);
+});
+
 // ── parseArgv ───────────────────────────────────────────────────────────────
 test('rejects --force-incomplete without --reason', () => {
   const r = runGuard(['fix-a-thing', '--force-incomplete'], process.cwd());
@@ -109,11 +130,19 @@ test('REFUSES a change with unchecked tasks — exit 1, names them, does not arc
     'a plain refusal must not record an override note');
 });
 
-test('a fully-checked change does NOT trip the guard (no false positive)', () => {
+test('a fully-checked change passes the archive arguments through unchanged', () => {
   const { root, change } = fixture('- [x] one\n- [x] two');
-  const r = runGuard([change], root, stubCli(root));
+  const r = runGuard([change, '--', '--dry-run', '--json'], root, stubCli(root));
   assert.strictEqual(r.status, 0, 'exit 0 = passed through');
-  assert.match(r.stdout, /STUB-CALLED archive fix-a-thing/);
+  assert.match(r.stdout, /STUB-CALLED archive fix-a-thing --dry-run --json/);
+});
+
+test('preserves the openspec CLI failure exit code', () => {
+  const { root, change } = fixture('- [x] done');
+  const { bin, PATH } = stubCli(root);
+  fs.writeFileSync(path.join(bin, 'openspec'), '#!/bin/sh\nexit 7\n', { mode: 0o755 });
+  const r = runGuard([change], root, { PATH });
+  assert.strictEqual(r.status, 7);
 });
 
 test('--force-incomplete records the reason in ARCHIVE-NOTES.md (append, never clobber)', () => {
