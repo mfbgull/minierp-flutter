@@ -79,6 +79,40 @@ describe('runBatchSourceTypeRebuild', () => {
     mem.close();
   });
 
+  it('restores foreign-key enforcement and rebuilds stock indexes', () => {
+    const mem = legacyBatchDb();
+    mem.pragma('foreign_keys = ON');
+
+    runBatchSourceTypeRebuild(mem);
+
+    expect(mem.pragma('foreign_keys', { simple: true })).toBe(1);
+    const indexes = (mem.prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='stock_batches'")
+      .all() as Array<{ name: string }>).map((row) => row.name);
+    expect(indexes).toEqual(expect.arrayContaining([
+      'idx_stock_batches_item',
+      'idx_stock_batches_source',
+      'idx_stock_batches_batch_no',
+    ]));
+    expect(mem.prepare("PRAGMA foreign_key_check('stock_batches')").all()).toEqual([]);
+    mem.close();
+  });
+
+  it('rolls back the rebuild and restores foreign keys when the copy fails', () => {
+    const mem = legacyBatchDb();
+    mem.pragma('foreign_keys = ON');
+    mem.exec('DROP TABLE goods_receipt_items');
+
+    expect(() => runBatchSourceTypeRebuild(mem)).toThrow(/no such table: goods_receipt_items/);
+
+    expect(mem.pragma('foreign_keys', { simple: true })).toBe(1);
+    expect(mem.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='stock_batches'").get())
+      .toEqual({ name: 'stock_batches' });
+    expect(mem.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='stock_batches_new'").get())
+      .toBeUndefined();
+    expect(mem.prepare('SELECT COUNT(*) AS n FROM stock_batches').get()).toEqual({ n: 3 });
+    mem.close();
+  });
+
   it('keeps optional columns that the legacy table carried', () => {
     const mem = legacyBatchDb(true);
     mem.prepare(

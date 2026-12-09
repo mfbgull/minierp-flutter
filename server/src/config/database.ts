@@ -1489,6 +1489,119 @@ function optionalStockBatchDefinitions(columnNames: readonly string[]): string[]
     .map(([, definition]) => definition);
 }
 
+interface StockBatchRebuildShape {
+  hasExpiry: boolean;
+  hasCreatedAt: boolean;
+  hasHalted: boolean;
+  hasHaltedReason: boolean;
+  hasWarehouse: boolean;
+  columnNames: string[];
+}
+
+function stockBatchRebuildShape(targetDb: Database.Database): StockBatchRebuildShape {
+  const columns = targetDb.prepare(`SELECT name FROM pragma_table_info('stock_batches')`).all() as Array<{ name: string }>;
+  const columnNames = columns.map((column) => column.name);
+  return {
+    hasExpiry: columnNames.includes('expiry_date'),
+    hasCreatedAt: columnNames.includes('created_at'),
+    hasHalted: columnNames.includes('halted'),
+    hasHaltedReason: columnNames.includes('halted_reason'),
+    hasWarehouse: columnNames.includes('warehouse_id'),
+    columnNames,
+  };
+}
+
+function stockBatchRebuildColumns(shape: StockBatchRebuildShape): { insert: string[]; select: string[] } {
+  const insert = [
+    'id', 'batch_no', 'item_id', ...(shape.hasWarehouse ? ['warehouse_id'] : []),
+    'source_type', 'source_id', 'quantity_original', 'quantity_remaining', 'unit_cost', 'received_date',
+  ];
+  const select = [
+    'id', 'batch_no', 'item_id', ...(shape.hasWarehouse ? ['warehouse_id'] : []),
+    `CASE
+       WHEN source_type IN ('PURCHASE') AND source_id = 0 THEN 'RECON'
+       WHEN source_type = 'PURCHASE' AND source_id > 0
+            AND EXISTS (SELECT 1 FROM goods_receipt_items gri WHERE gri.id = stock_batches.source_id)
+         THEN 'GOODS_RECEIPT'
+       ELSE source_type
+     END AS source_type_stamped`,
+    'source_id', 'quantity_original', 'quantity_remaining', 'unit_cost', 'received_date',
+  ];
+  if (shape.hasCreatedAt) {
+    insert.push('created_at');
+    select.push(shape.hasExpiry ? 'created_at' : "'' AS created_at");
+  }
+  if (shape.hasExpiry) {
+    insert.push('expiry_date');
+    select.push('expiry_date');
+  }
+  if (shape.hasHalted) {
+    insert.push('halted');
+    select.push('halted');
+  }
+  if (shape.hasHaltedReason) {
+    insert.push('halted_reason');
+    select.push('halted_reason');
+  }
+  return { insert, select };
+}
+
+function createAndCopyStockBatchTable(targetDb: Database.Database, shape: StockBatchRebuildShape): void {
+  const columns = stockBatchRebuildColumns(shape);
+  const optionalColumns = optionalStockBatchDefinitions(shape.columnNames);
+  targetDb.exec(`
+    CREATE TABLE stock_batches_new (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        batch_no        VARCHAR(50) UNIQUE NOT NULL,
+        item_id         INTEGER NOT NULL REFERENCES items(id),${shape.hasWarehouse ? '\n        warehouse_id    INTEGER NOT NULL REFERENCES warehouses(id),' : ''}
+        source_type     VARCHAR(20) NOT NULL CHECK(source_type IN ${BATCH_SOURCE_TYPES}),
+        source_id       INTEGER NOT NULL,
+        quantity_original DECIMAL(15,3) NOT NULL DEFAULT 0,
+        quantity_remaining DECIMAL(15,3) NOT NULL DEFAULT 0,
+        unit_cost       DECIMAL(15,4) NOT NULL DEFAULT 0,
+        received_date   DATE NOT NULL${optionalColumns.length ? ',\n        ' + optionalColumns.join(',\n        ') : ''}
+    );
+  `);
+  targetDb.exec(`
+    INSERT INTO stock_batches_new (${columns.insert.join(', ')})
+    SELECT ${columns.select.join(', ')} FROM stock_batches;
+  `);
+}
+
+function assertStockBatchRestamped(targetDb: Database.Database): void {
+  const bad = targetDb.prepare(`
+    SELECT COUNT(*) AS n FROM stock_batches_new
+    WHERE source_type NOT IN ${BATCH_SOURCE_TYPES}
+       OR (source_type = 'PURCHASE' AND source_id > 0
+           AND EXISTS (SELECT 1 FROM goods_receipt_items gri WHERE gri.id = source_id))
+  `).get() as { n: number };
+  if (bad.n > 0) throw new Error(`${bad.n} stock_batches row(s) failed source_type re-stamping`);
+}
+
+function replaceStockBatchTable(targetDb: Database.Database, shape: StockBatchRebuildShape): void {
+  const countsBefore = (targetDb.prepare('SELECT COUNT(*) AS n FROM stock_batches').get() as { n: number }).n;
+  targetDb.exec('DROP TABLE stock_batches');
+  targetDb.exec('ALTER TABLE stock_batches_new RENAME TO stock_batches');
+  const countsAfter = (targetDb.prepare('SELECT COUNT(*) AS n FROM stock_batches').get() as { n: number }).n;
+  if (countsAfter !== countsBefore) throw new Error(`stock_batches rebuild lost rows (${countsBefore} -> ${countsAfter})`);
+
+  targetDb.exec(`
+    CREATE INDEX IF NOT EXISTS idx_stock_batches_item ON stock_batches(${shape.hasWarehouse ? 'item_id, warehouse_id' : 'item_id'});
+    CREATE INDEX IF NOT EXISTS idx_stock_batches_source ON stock_batches(source_type, source_id);
+    CREATE INDEX IF NOT EXISTS idx_stock_batches_batch_no ON stock_batches(batch_no);
+  `);
+  if (shape.hasExpiry) {
+    targetDb.exec('CREATE INDEX IF NOT EXISTS idx_stock_batches_expiry ON stock_batches(expiry_date) WHERE expiry_date IS NOT NULL');
+  }
+}
+
+function rebuildStockBatchTable(targetDb: Database.Database): void {
+  const shape = stockBatchRebuildShape(targetDb);
+  createAndCopyStockBatchTable(targetDb, shape);
+  assertStockBatchRestamped(targetDb);
+  replaceStockBatchTable(targetDb, shape);
+}
+
 export function runBatchSourceTypeRebuild(targetDb: Database.Database = db): void {
   // INV-10 / INV-22: widen stock_batches.source_type to a disjoint
   // namespace per origin table and re-stamp existing rows.
@@ -1507,95 +1620,7 @@ export function runBatchSourceTypeRebuild(targetDb: Database.Database = db): voi
   logger.info('Rebuilding stock_batches with widened source_type CHECK...');
   targetDb.pragma('foreign_keys = OFF');
   try {
-    targetDb.transaction(() => {
-      // Re-stamp into disjoint namespaces (INV-10):
-      //  - synthetic reconciliation rows (source_id = 0) → RECON
-      //  - source_id resolves to goods_receipt_items     → GOODS_RECEIPT
-      //  - everything else stays PURCHASE / PRODUCTION as written
-      const batchCols = targetDb.prepare(`SELECT name FROM pragma_table_info('stock_batches')`).all() as Array<{ name: string }>;
-      const hasExpiry = batchCols.some((c) => c.name === 'expiry_date');
-      const hasCreatedAt = batchCols.some((c) => c.name === 'created_at');
-      const hasHalted = batchCols.some((c) => c.name === 'halted');
-      const hasHaltedReason = batchCols.some((c) => c.name === 'halted_reason');
-      // D31: migration 136 drops warehouse_id. A rebuild must preserve the
-      // current shape, never re-invent a column the chain removed.
-      const hasWarehouse = batchCols.some((c) => c.name === 'warehouse_id');
-      const copyCols = [
-        'id', 'batch_no', 'item_id',
-        ...(hasWarehouse ? ['warehouse_id'] : []),
-        `CASE
-           WHEN source_type IN ('PURCHASE') AND source_id = 0 THEN 'RECON'
-           WHEN source_type = 'PURCHASE' AND source_id > 0
-                AND EXISTS (SELECT 1 FROM goods_receipt_items gri WHERE gri.id = stock_batches.source_id)
-             THEN 'GOODS_RECEIPT'
-           ELSE source_type
-         END AS source_type_stamped`,
-        'source_id', 'quantity_original', 'quantity_remaining', 'unit_cost', 'received_date',
-      ];
-      if (hasCreatedAt) copyCols.push(hasExpiry ? 'created_at' : "'' AS created_at");
-      if (hasExpiry) copyCols.push('expiry_date');
-      if (hasHalted) copyCols.push('halted');
-      if (hasHaltedReason) copyCols.push('halted_reason');
-      const insertCols = ['id', 'batch_no', 'item_id', ...(hasWarehouse ? ['warehouse_id'] : []), 'source_type', 'source_id', 'quantity_original', 'quantity_remaining', 'unit_cost', 'received_date'];
-      if (hasCreatedAt) insertCols.push('created_at');
-      if (hasExpiry) insertCols.push('expiry_date');
-      if (hasHalted) insertCols.push('halted');
-      if (hasHaltedReason) insertCols.push('halted_reason');
-      // Create the new table without optional columns when the source lacks them.
-      // FEFO halt columns (add-item-expiry-tracking.sql) — dropping these
-      // silently breaks invoice creation's batch consumption.
-      const optionalCols = optionalStockBatchDefinitions(batchCols.map(column => column.name));
-      const newTableSQL = `
-        CREATE TABLE stock_batches_new (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
-            batch_no        VARCHAR(50) UNIQUE NOT NULL,
-            item_id         INTEGER NOT NULL REFERENCES items(id),${hasWarehouse ? '\n            warehouse_id    INTEGER NOT NULL REFERENCES warehouses(id),' : ''}
-            source_type     VARCHAR(20) NOT NULL CHECK(source_type IN ${BATCH_SOURCE_TYPES}),
-            source_id       INTEGER NOT NULL,
-            quantity_original DECIMAL(15,3) NOT NULL DEFAULT 0,
-            quantity_remaining DECIMAL(15,3) NOT NULL DEFAULT 0,
-            unit_cost       DECIMAL(15,4) NOT NULL DEFAULT 0,
-            received_date   DATE NOT NULL${optionalCols.length ? ',\n            ' + optionalCols.join(',\n            ') : ''}
-        );
-      `;
-      targetDb.exec(newTableSQL);
-      targetDb.exec(`
-        INSERT INTO stock_batches_new (${insertCols.join(', ')})
-        SELECT ${copyCols.join(', ')}
-        FROM stock_batches;
-      `);
-
-
-      // Post-migration assertion: no row left in an unknown namespace.
-      const bad = targetDb.prepare(`
-        SELECT COUNT(*) AS n FROM stock_batches_new
-        WHERE source_type NOT IN ${BATCH_SOURCE_TYPES.replace(/^\(/, '(')}
-           OR (source_type = 'PURCHASE' AND source_id > 0
-               AND EXISTS (SELECT 1 FROM goods_receipt_items gri WHERE gri.id = source_id))
-      `).get() as { n: number };
-      if (bad.n > 0) {
-        throw new Error(`${bad.n} stock_batches row(s) failed source_type re-stamping`);
-      }
-
-      const countsBefore = (targetDb.prepare('SELECT COUNT(*) AS n FROM stock_batches').get() as { n: number }).n;
-      targetDb.exec('DROP TABLE stock_batches');
-      targetDb.exec('ALTER TABLE stock_batches_new RENAME TO stock_batches');
-
-      const countsAfter = (targetDb.prepare('SELECT COUNT(*) AS n FROM stock_batches').get() as { n: number }).n;
-      if (countsAfter !== countsBefore) {
-        throw new Error(`stock_batches rebuild lost rows (${countsBefore} -> ${countsAfter})`);
-      }
-
-      // Restore indexes from add-batch-costing.sql (+ expiry index when present).
-      targetDb.exec(`
-        CREATE INDEX IF NOT EXISTS idx_stock_batches_item ON stock_batches(${hasWarehouse ? 'item_id, warehouse_id' : 'item_id'});
-        CREATE INDEX IF NOT EXISTS idx_stock_batches_source ON stock_batches(source_type, source_id);
-        CREATE INDEX IF NOT EXISTS idx_stock_batches_batch_no ON stock_batches(batch_no);
-      `);
-      if (hasExpiry) {
-        targetDb.exec('CREATE INDEX IF NOT EXISTS idx_stock_batches_expiry ON stock_batches(expiry_date) WHERE expiry_date IS NOT NULL');
-      }
-    })();
+    targetDb.transaction(() => rebuildStockBatchTable(targetDb))();
   } finally {
     targetDb.pragma('foreign_keys = ON');
   }
