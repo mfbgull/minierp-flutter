@@ -1630,6 +1630,70 @@ export function runBatchSourceTypeRebuild(targetDb: Database.Database = db): voi
   logger.info('✅ stock_batches source_type widened and re-stamped');
 }
 
+type StockCoverageMismatch = {
+  item_id: number;
+  warehouse_id: number;
+  balance_qty: number;
+  covered: number;
+};
+
+function reconcileStockCoverageMismatch(
+  targetDb: Database.Database,
+  mismatch: StockCoverageMismatch,
+): void {
+  const delta = mismatch.balance_qty - mismatch.covered;
+  if (delta < 0) {
+    let toTrim = -delta;
+    const layers = targetDb.prepare(`
+      SELECT id, quantity_remaining FROM stock_batches
+      WHERE item_id = ? AND warehouse_id = ? AND quantity_remaining > 0
+      ORDER BY received_date DESC, id DESC
+    `).all(mismatch.item_id, mismatch.warehouse_id) as Array<{ id: number; quantity_remaining: number }>;
+    for (const layer of layers) {
+      if (toTrim <= 0.0005) break;
+      const trim = Math.min(layer.quantity_remaining, toTrim);
+      targetDb.prepare('UPDATE stock_batches SET quantity_remaining = quantity_remaining - ? WHERE id = ?').run(trim, layer.id);
+      toTrim -= trim;
+    }
+    logger.info(`  item ${mismatch.item_id}/wh ${mismatch.warehouse_id}: trimmed over-coverage by ${(-delta).toFixed(3)}`);
+    return;
+  }
+
+  const avg = targetDb.prepare(`
+    SELECT COALESCE(SUM(quantity * unit_cost) * 1.0 / NULLIF(SUM(quantity), 0), 0) AS cost
+    FROM stock_movements
+    WHERE item_id = ? AND warehouse_id = ? AND quantity > 0
+      AND movement_type IN ('PURCHASE','PRODUCTION')
+  `).get(mismatch.item_id, mismatch.warehouse_id) as { cost: number };
+  const unitCost = avg.cost > 0
+    ? avg.cost
+    : ((targetDb.prepare('SELECT standard_cost FROM items WHERE id = ?').get(mismatch.item_id) as { standard_cost: number } | undefined)?.standard_cost || 0);
+
+  const nextNo = getNextSequenceNumber(targetDb, 'BATCH_RECON_last_no');
+  const reconDate = new Date();
+  const reconMonth = String(reconDate.getMonth() + 1).padStart(2, '0');
+  const reconYear = String(reconDate.getFullYear()).slice(-2);
+  targetDb.prepare(`
+    INSERT INTO stock_batches (
+      batch_no, item_id, warehouse_id, source_type,
+      source_id, quantity_original, quantity_remaining,
+      unit_cost, received_date
+    ) VALUES (?, ?, ?, 'RECON', 0, ?, ?, ?, ?)
+    `).run(
+    `BATCH-${reconMonth}${reconYear}-RECON-${nextNo.toString().padStart(5, '0')}`,
+    mismatch.item_id, mismatch.warehouse_id, delta, delta, unitCost,
+    new Date().toISOString().split('T')[0]
+  );
+
+  postInventoryReconciliationEntry(targetDb, {
+    description: `Coverage reconciliation: +${delta} units @ ${unitCost} (item ${mismatch.item_id}, warehouse ${mismatch.warehouse_id})`,
+    inventoryLineDescription: 'Inventory increase (coverage reconciliation)',
+    adjustmentLineDescription: 'Coverage reconciliation adjustment',
+    amount: delta * unitCost,
+  });
+  logger.info(`  item ${mismatch.item_id}/wh ${mismatch.warehouse_id}: minted RECON layer of ${delta} @ ${unitCost}`);
+}
+
 export function runStockCoverageReconciliation(targetDb: Database.Database = db): void {
   // D31: migration 135 removes stock_balances.quantity. This repair compared
   // that column with the batch layers; after the drop there is nothing to
@@ -1651,65 +1715,14 @@ export function runStockCoverageReconciliation(targetDb: Database.Database = db)
       FROM stock_balances sb
     )
     WHERE ABS(balance_qty - covered) > 0.0005
-  `).all() as Array<{ item_id: number; warehouse_id: number; balance_qty: number; covered: number }>;
+  `).all() as StockCoverageMismatch[];
 
   if (mismatches.length === 0) return;
   logger.info(`Reconciling ${mismatches.length} batch/balance coverage mismatch(es)...`);
 
-  const trimOvercoverage = (m: typeof mismatches[number], delta: number): void => {
-    let toTrim = -delta;
-    const layers = targetDb.prepare(`
-      SELECT id, quantity_remaining FROM stock_batches
-      WHERE item_id = ? AND warehouse_id = ? AND quantity_remaining > 0
-      ORDER BY received_date DESC, id DESC
-    `).all(m.item_id, m.warehouse_id) as Array<{ id: number; quantity_remaining: number }>;
-    for (const layer of layers) {
-      if (toTrim <= 0.0005) break;
-      const trim = Math.min(layer.quantity_remaining, toTrim);
-      targetDb.prepare('UPDATE stock_batches SET quantity_remaining = quantity_remaining - ? WHERE id = ?').run(trim, layer.id);
-      toTrim -= trim;
-    }
-    logger.info(`  item ${m.item_id}/wh ${m.warehouse_id}: trimmed over-coverage by ${(-delta).toFixed(3)}`);
-  };
-
   const run = targetDb.transaction(() => {
-    for (const m of mismatches) {
-      const delta = m.balance_qty - m.covered; // >0 under-covered, <0 over-covered
-      if (delta < 0) {
-        trimOvercoverage(m, delta);
-      } else {
-        const avg = targetDb.prepare(`
-          SELECT COALESCE(SUM(quantity * unit_cost) * 1.0 / NULLIF(SUM(quantity), 0), 0) AS cost
-          FROM stock_movements
-          WHERE item_id = ? AND warehouse_id = ? AND quantity > 0
-            AND movement_type IN ('PURCHASE','PRODUCTION')
-        `).get(m.item_id, m.warehouse_id) as { cost: number };
-        const unitCost = avg.cost > 0 ? avg.cost : ((targetDb.prepare('SELECT standard_cost FROM items WHERE id = ?').get(m.item_id) as { standard_cost: number } | undefined)?.standard_cost || 0);
-
-        const nextNo = getNextSequenceNumber(targetDb, 'BATCH_RECON_last_no');
-        const reconDate = new Date();
-        const reconMonth = String(reconDate.getMonth() + 1).padStart(2, '0');
-        const reconYear = String(reconDate.getFullYear()).slice(-2);
-        targetDb.prepare(`
-          INSERT INTO stock_batches (
-            batch_no, item_id, warehouse_id, source_type,
-            source_id, quantity_original, quantity_remaining,
-            unit_cost, received_date
-          ) VALUES (?, ?, ?, 'RECON', 0, ?, ?, ?, ?)
-          `).run(
-          `BATCH-${reconMonth}${reconYear}-RECON-${nextNo.toString().padStart(5, '0')}`,
-          m.item_id, m.warehouse_id, delta, delta, unitCost,
-          new Date().toISOString().split('T')[0]
-        );
-
-        postInventoryReconciliationEntry(targetDb, {
-          description: `Coverage reconciliation: +${delta} units @ ${unitCost} (item ${m.item_id}, warehouse ${m.warehouse_id})`,
-          inventoryLineDescription: 'Inventory increase (coverage reconciliation)',
-          adjustmentLineDescription: 'Coverage reconciliation adjustment',
-          amount: delta * unitCost,
-        });
-        logger.info(`  item ${m.item_id}/wh ${m.warehouse_id}: minted RECON layer of ${delta} @ ${unitCost}`);
-      }
+    for (const mismatch of mismatches) {
+      reconcileStockCoverageMismatch(targetDb, mismatch);
     }
 
     // Post-condition: coverage must now match everywhere.

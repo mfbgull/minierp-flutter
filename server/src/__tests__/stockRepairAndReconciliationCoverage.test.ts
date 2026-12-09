@@ -13,6 +13,62 @@ import {
  * `repairLegacyBOMItemsSchema` legacy-shape branches.
  */
 
+function legacyCoverageDb(): Database.Database {
+  const mem = new Database(':memory:');
+  mem.exec(`
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
+    CREATE TABLE items (id INTEGER PRIMARY KEY, standard_cost REAL NOT NULL DEFAULT 0);
+    CREATE TABLE stock_balances (
+      item_id INTEGER NOT NULL,
+      warehouse_id INTEGER NOT NULL,
+      quantity REAL NOT NULL,
+      PRIMARY KEY (item_id, warehouse_id)
+    );
+    CREATE TABLE stock_batches (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      batch_no TEXT UNIQUE NOT NULL,
+      item_id INTEGER NOT NULL,
+      warehouse_id INTEGER NOT NULL,
+      source_type TEXT NOT NULL,
+      source_id INTEGER NOT NULL,
+      quantity_original REAL NOT NULL,
+      quantity_remaining REAL NOT NULL,
+      unit_cost REAL NOT NULL,
+      received_date TEXT NOT NULL
+    );
+    CREATE TABLE stock_movements (
+      item_id INTEGER NOT NULL,
+      warehouse_id INTEGER NOT NULL,
+      quantity REAL NOT NULL,
+      unit_cost REAL NOT NULL,
+      movement_type TEXT NOT NULL
+    );
+    CREATE TABLE chart_of_accounts (id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE);
+    CREATE TABLE journal_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      reference_type TEXT,
+      reference_id INTEGER,
+      entry_date TEXT,
+      description TEXT,
+      debit_account TEXT,
+      credit_account TEXT,
+      amount REAL,
+      voided INTEGER
+    );
+    CREATE TABLE journal_lines (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      journal_entry_id INTEGER NOT NULL,
+      account_id INTEGER NOT NULL,
+      debit REAL NOT NULL,
+      credit REAL NOT NULL,
+      description TEXT,
+      line_date TEXT
+    );
+    INSERT INTO chart_of_accounts (id, code) VALUES (1, '1200'), (2, '4000');
+  `);
+  return mem;
+}
+
 function legacyBatchDb(extraColumns = false, withWarehouse = true): Database.Database {
   const mem = new Database(':memory:');
   // D31: migration 136 drops warehouse_id, so after it the rebuild runs on a
@@ -55,6 +111,89 @@ function legacyBatchDb(extraColumns = false, withWarehouse = true): Database.Dat
   insert.run('LEG-PROD', 'PRODUCTION', 7);
   return mem;
 }
+
+describe('runStockCoverageReconciliation legacy mismatch paths', () => {
+  it('mints one costed RECON layer and balanced GL lines for under-coverage, then replays as a no-op', () => {
+    const mem = legacyCoverageDb();
+    mem.prepare('INSERT INTO items (id, standard_cost) VALUES (1, 3)').run();
+    mem.prepare('INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (1, 1, 5)').run();
+    mem.prepare(`
+      INSERT INTO stock_movements (item_id, warehouse_id, quantity, unit_cost, movement_type)
+      VALUES (1, 1, 2, 4, 'PURCHASE'), (1, 1, 2, 6, 'PRODUCTION')
+    `).run();
+
+    runStockCoverageReconciliation(mem);
+
+    const layer = mem.prepare(
+      `SELECT batch_no, source_type, quantity_original, quantity_remaining, unit_cost
+       FROM stock_batches`
+    ).get();
+    expect(layer).toMatchObject({
+      source_type: 'RECON',
+      quantity_original: 5,
+      quantity_remaining: 5,
+      unit_cost: 5,
+    });
+    const entryCount = (mem.prepare('SELECT COUNT(*) AS count FROM journal_entries').get() as { count: number }).count;
+    const lineCount = (mem.prepare('SELECT COUNT(*) AS count FROM journal_lines').get() as { count: number }).count;
+    expect(entryCount).toBe(1);
+    expect(lineCount).toBe(2);
+    expect(mem.prepare('SELECT debit, credit FROM journal_lines ORDER BY id').all()).toEqual([
+      { debit: 25, credit: 0 },
+      { debit: 0, credit: 25 },
+    ]);
+
+    runStockCoverageReconciliation(mem);
+
+    expect((mem.prepare('SELECT COUNT(*) AS count FROM stock_batches').get() as { count: number }).count).toBe(1);
+    expect((mem.prepare('SELECT COUNT(*) AS count FROM journal_entries').get() as { count: number }).count).toBe(entryCount);
+    expect((mem.prepare('SELECT COUNT(*) AS count FROM journal_lines').get() as { count: number }).count).toBe(lineCount);
+    mem.close();
+  });
+
+  it('trims newest layers first for over-coverage without posting a reconciliation entry', () => {
+    const mem = legacyCoverageDb();
+    mem.prepare('INSERT INTO items (id, standard_cost) VALUES (1, 3)').run();
+    mem.prepare('INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (1, 1, 3)').run();
+    const insert = mem.prepare(`
+      INSERT INTO stock_batches
+        (batch_no, item_id, warehouse_id, source_type, source_id,
+         quantity_original, quantity_remaining, unit_cost, received_date)
+      VALUES (?, 1, 1, 'PURCHASE', 1, ?, ?, 4, ?)
+    `);
+    insert.run('OLD', 2, 2, '2026-01-01');
+    insert.run('NEW', 4, 4, '2026-02-01');
+
+    runStockCoverageReconciliation(mem);
+
+    expect(mem.prepare('SELECT batch_no, quantity_remaining FROM stock_batches ORDER BY received_date').all()).toEqual([
+      { batch_no: 'OLD', quantity_remaining: 2 },
+      { batch_no: 'NEW', quantity_remaining: 1 },
+    ]);
+    expect((mem.prepare('SELECT COUNT(*) AS count FROM journal_entries').get() as { count: number }).count).toBe(0);
+    mem.close();
+  });
+
+  it('rolls back the batch, sequence, and journal header when GL line posting fails', () => {
+    const mem = legacyCoverageDb();
+    mem.prepare('INSERT INTO items (id, standard_cost) VALUES (1, 3)').run();
+    mem.prepare('INSERT INTO stock_balances (item_id, warehouse_id, quantity) VALUES (1, 1, 5)').run();
+    mem.exec(`
+      CREATE TRIGGER fail_reconciliation_line
+      BEFORE INSERT ON journal_lines
+      BEGIN
+        SELECT RAISE(ABORT, 'reconciliation line failure');
+      END
+    `);
+
+    expect(() => runStockCoverageReconciliation(mem)).toThrow(/reconciliation line failure/);
+    expect((mem.prepare('SELECT COUNT(*) AS count FROM stock_batches').get() as { count: number }).count).toBe(0);
+    expect((mem.prepare('SELECT COUNT(*) AS count FROM settings').get() as { count: number }).count).toBe(0);
+    expect((mem.prepare('SELECT COUNT(*) AS count FROM journal_entries').get() as { count: number }).count).toBe(0);
+    expect((mem.prepare('SELECT COUNT(*) AS count FROM journal_lines').get() as { count: number }).count).toBe(0);
+    mem.close();
+  });
+});
 
 describe('runBatchSourceTypeRebuild', () => {
   it('widens a legacy CHECK and re-stamps every namespace', () => {
