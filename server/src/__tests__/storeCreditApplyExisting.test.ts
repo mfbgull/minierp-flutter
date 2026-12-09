@@ -95,6 +95,28 @@ describe('store credit applied to existing invoices', () => {
     expect(res.body.error.code).toBe('INVALID_INVOICE');
   });
 
+  it('rolls back all writes when a late ledger insert fails', async () => {
+    const key = 'sca-rollback-0001';
+    const reference = `CREDIT-${openInvoiceNo}`;
+    const customerBefore = customerRow(customerId);
+    const invoiceBefore = invoiceRow(openInvoiceId);
+    db.exec(`CREATE TRIGGER reject_store_credit_ledger BEFORE INSERT ON customer_ledger
+      WHEN NEW.reference_no = '${reference}' BEGIN SELECT RAISE(ABORT, 'test ledger failure'); END;`);
+    try {
+      const res = await apply(customerId, key, '2026-09-20',
+        [{ invoice_id: openInvoiceId, amount: 25 }]);
+      expect(res.status).toBe(500);
+      expect(customerRow(customerId)).toEqual(customerBefore);
+      expect(invoiceRow(openInvoiceId)).toEqual(invoiceBefore);
+      expect(drawsFor(openInvoiceId).count).toBe(0);
+      expect(glTotalsFor('CREDIT_OFFSET', openInvoiceId).debit).toBe(0);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM store_credit_applications WHERE customer_id=? AND application_key=?')
+        .get(customerId, key)).toEqual({ n: 0 });
+    } finally {
+      db.exec('DROP TRIGGER IF EXISTS reject_store_credit_ledger');
+    }
+  });
+
   it('applies a partial amount: pool, invoice, GL and subledger all move together', async () => {
     const res = await apply(customerId, 'sca-partial-000001', '2026-09-20',
       [{ invoice_id: openInvoiceId, amount: 150 }]);

@@ -63,66 +63,101 @@ export class StoreCreditApplicationService {
     const amount = positiveAmount(allocations.reduce((sum, a) => sum + toMinorUnits(a.amount), 0) / 100);
     const requestHash = hashRequestPayload({ customerId: input.customerId, date: input.date, allocations });
 
-    return this.db.transaction(() => {
-      this.beginReplayGuard(`${input.customerId}:${key}`, requestHash);
-      const existing = this.db.prepare<[number, string], { id: number; request_hash: string; total_amount: number }>(
-        'SELECT id, request_hash, total_amount FROM store_credit_applications WHERE customer_id=? AND application_key=?')
-        .get(input.customerId, key);
-      if (existing) {
-        if (existing.request_hash !== requestHash) throw new UnappliedCashError('IDEMPOTENCY_CONFLICT', 'Application key was used for another payload', 409);
-        return { applicationId: existing.id, amount: existing.total_amount };
+    return this.db.transaction(() => this.applyWithinTransaction(input, allocations, amount, requestHash)).immediate();
+  }
+
+  private applyWithinTransaction(
+    input: StoreCreditApplyInput,
+    allocations: Array<{ invoiceId: number; amount: number }>,
+    amount: number,
+    requestHash: string,
+  ): StoreCreditApplyResult {
+    this.beginReplayGuard(`${input.customerId}:${input.applicationKey}`, requestHash);
+    const existing = this.db.prepare<[number, string], { id: number; request_hash: string; total_amount: number }>(
+      'SELECT id, request_hash, total_amount FROM store_credit_applications WHERE customer_id=? AND application_key=?')
+      .get(input.customerId, input.applicationKey);
+    if (existing) {
+      if (existing.request_hash !== requestHash) {
+        throw new UnappliedCashError('IDEMPOTENCY_CONFLICT', 'Application key was used for another payload', 409);
       }
+      return { applicationId: existing.id, amount: existing.total_amount };
+    }
 
-      this.period(input.date);
-      const customer = this.db.prepare<[number], { current_balance: number; credit_balance: number }>(
-        'SELECT current_balance, COALESCE(credit_balance, 0) AS credit_balance FROM customers WHERE id=?').get(input.customerId);
-      if (!customer) throw new UnappliedCashError('CUSTOMER_NOT_FOUND', 'Customer not found', 404);
+    this.period(input.date);
+    const customer = this.db.prepare<[number], { current_balance: number; credit_balance: number }>(
+      'SELECT current_balance, COALESCE(credit_balance, 0) AS credit_balance FROM customers WHERE id=?').get(input.customerId);
+    if (!customer) throw new UnappliedCashError('CUSTOMER_NOT_FOUND', 'Customer not found', 404);
+    this.validateInvoices(input.customerId, input.date, allocations, customer.credit_balance, amount);
 
-      for (const allocation of allocations) {
-        const invoice = this.db.prepare<[number], { invoice_no: string; customer_id: number; status: string; invoice_date: string; balance_amount: number }>(
-          'SELECT invoice_no, customer_id, status, invoice_date, balance_amount FROM invoices WHERE id=?').get(allocation.invoiceId);
-        if (!invoice) throw new UnappliedCashError('INVOICE_NOT_FOUND', 'Invoice not found', 404);
-        if (Number(invoice.customer_id) !== input.customerId) {
-          throw new UnappliedCashError('INVALID_ALLOCATION', `Invoice ${allocation.invoiceId} does not belong to this customer`, 400);
-        }
-        if (['Cancelled', 'Deleted'].includes(invoice.status) || invoice.invoice_date > input.date) {
-          throw new UnappliedCashError('INVALID_INVOICE', 'Invoice is cancelled or dated after application', 400);
-        }
-        if (toMinorUnits(allocation.amount) > toMinorUnits(invoice.balance_amount)) {
-          throw new UnappliedCashError('INVOICE_OVERALLOCATION', 'Allocation exceeds invoice balance', 400);
-        }
+    const applicationId = Number(this.db.prepare(
+      'INSERT INTO store_credit_applications (customer_id, application_key, request_hash, operation_date, total_amount) VALUES (?,?,?,?,?)')
+      .run(input.customerId, input.applicationKey, requestHash, input.date, amount).lastInsertRowid);
+
+    for (const allocation of allocations) {
+      this.applyAllocation(input, allocation, applicationId);
+    }
+    this.db.prepare('UPDATE customers SET credit_balance=MAX(0, COALESCE(credit_balance,0)-?) WHERE id=?')
+      .run(amount, input.customerId);
+    claimIdempotencyKey(this.db, 'store_credit.apply', `${input.customerId}:${input.applicationKey}`, requestHash, applicationId);
+    return { applicationId, amount };
+  }
+
+  private validateInvoices(
+    customerId: number,
+    date: string,
+    allocations: Array<{ invoiceId: number; amount: number }>,
+    availableCredit: number,
+    totalAmount: number,
+  ): void {
+    for (const allocation of allocations) {
+      const invoice = this.db.prepare<[number], {
+        invoice_no: string; customer_id: number; status: string; invoice_date: string; balance_amount: number;
+      }>('SELECT invoice_no, customer_id, status, invoice_date, balance_amount FROM invoices WHERE id=?')
+        .get(allocation.invoiceId);
+      if (!invoice) throw new UnappliedCashError('INVOICE_NOT_FOUND', 'Invoice not found', 404);
+      if (Number(invoice.customer_id) !== customerId) {
+        throw new UnappliedCashError('INVALID_ALLOCATION', `Invoice ${allocation.invoiceId} does not belong to this customer`, 400);
       }
-      if (toMinorUnits(amount) > toMinorUnits(customer.credit_balance)) {
-        throw new UnappliedCashError('INSUFFICIENT_STORE_CREDIT', 'Application exceeds the available store credit pool', 400);
+      if (['Cancelled', 'Deleted'].includes(invoice.status) || invoice.invoice_date > date) {
+        throw new UnappliedCashError('INVALID_INVOICE', 'Invoice is cancelled or dated after application', 400);
       }
-
-      const applicationId = Number(this.db.prepare(
-        'INSERT INTO store_credit_applications (customer_id, application_key, request_hash, operation_date, total_amount) VALUES (?,?,?,?,?)')
-        .run(input.customerId, key, requestHash, input.date, amount).lastInsertRowid);
-
-      for (const allocation of allocations) {
-        const invoiceNo = (this.db.prepare<[number], { invoice_no: string }>('SELECT invoice_no FROM invoices WHERE id=?')
-          .get(allocation.invoiceId) as { invoice_no: string }).invoice_no;
-        AccountingService.postCreditOffsetEntry(this.db, {
-          invoiceId: allocation.invoiceId, invoiceNo, amount: allocation.amount,
-          invoiceDate: input.date, customerId: input.customerId, userId: input.userId ?? undefined,
-        });
-        const changed = this.db.prepare(
-          'UPDATE invoices SET credit_offset=ROUND(COALESCE(credit_offset,0)+?,2) WHERE id=? AND ROUND(balance_amount*100)>=?'
-        ).run(allocation.amount, allocation.invoiceId, toMinorUnits(allocation.amount));
-        if (changed.changes !== 1) throw new UnappliedCashError('INVOICE_OVERALLOCATION', 'Invoice balance changed concurrently', 409);
-        recordStoreCreditDraws(this.db, input.customerId, allocation.invoiceId, allocation.amount, applicationId);
-        ledgerUtils.calculateInvoiceBalance(allocation.invoiceId, this.db);
-        ledgerUtils.updateInvoiceStatus(allocation.invoiceId, this.db);
-        InvoiceModel.createLedgerEntry(this.db, input.customerId, 'CREDIT', `CREDIT-${invoiceNo}`, input.date, 0, allocation.amount,
-          `Store credit applied to Invoice ${invoiceNo}`);
-        this.db.prepare('UPDATE customers SET current_balance=ROUND(current_balance-?,2) WHERE id=?').run(allocation.amount, input.customerId);
+      if (toMinorUnits(allocation.amount) > toMinorUnits(invoice.balance_amount)) {
+        throw new UnappliedCashError('INVOICE_OVERALLOCATION', 'Allocation exceeds invoice balance', 400);
       }
+    }
+    if (toMinorUnits(totalAmount) > toMinorUnits(availableCredit)) {
+      throw new UnappliedCashError('INSUFFICIENT_STORE_CREDIT', 'Application exceeds the available store credit pool', 400);
+    }
+  }
 
-      this.db.prepare('UPDATE customers SET credit_balance=MAX(0, COALESCE(credit_balance,0)-?) WHERE id=?').run(amount, input.customerId);
-      claimIdempotencyKey(this.db, 'store_credit.apply', `${input.customerId}:${key}`, requestHash, applicationId);
-      return { applicationId, amount };
-    }).immediate();
+  private applyAllocation(
+    input: StoreCreditApplyInput,
+    allocation: { invoiceId: number; amount: number },
+    applicationId: number,
+  ): void {
+    const invoiceNo = (this.db.prepare<[number], { invoice_no: string }>('SELECT invoice_no FROM invoices WHERE id=?')
+      .get(allocation.invoiceId) as { invoice_no: string }).invoice_no;
+    AccountingService.postCreditOffsetEntry(this.db, {
+      invoiceId: allocation.invoiceId,
+      invoiceNo,
+      amount: allocation.amount,
+      invoiceDate: input.date,
+      customerId: input.customerId,
+      userId: input.userId ?? undefined,
+    });
+    const changed = this.db.prepare(
+      'UPDATE invoices SET credit_offset=ROUND(COALESCE(credit_offset,0)+?,2) WHERE id=? AND ROUND(balance_amount*100)>=?'
+    ).run(allocation.amount, allocation.invoiceId, toMinorUnits(allocation.amount));
+    if (changed.changes !== 1) {
+      throw new UnappliedCashError('INVOICE_OVERALLOCATION', 'Invoice balance changed concurrently', 409);
+    }
+    recordStoreCreditDraws(this.db, input.customerId, allocation.invoiceId, allocation.amount, applicationId);
+    ledgerUtils.calculateInvoiceBalance(allocation.invoiceId, this.db);
+    ledgerUtils.updateInvoiceStatus(allocation.invoiceId, this.db);
+    InvoiceModel.createLedgerEntry(this.db, input.customerId, 'CREDIT', `CREDIT-${invoiceNo}`, input.date, 0,
+      allocation.amount, `Store credit applied to Invoice ${invoiceNo}`);
+    this.db.prepare('UPDATE customers SET current_balance=ROUND(current_balance-?,2) WHERE id=?')
+      .run(allocation.amount, input.customerId);
   }
 
   private beginReplayGuard(composedKey: string, requestHash: string): void {
