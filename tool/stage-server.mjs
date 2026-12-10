@@ -67,6 +67,25 @@ function rmrf(target) {
   fs.rmSync(target, { recursive: true, force: true });
 }
 
+function isRedundantMigration(rel) {
+  // Runtime reads dist/src/migrations. The top-level copy is redundant.
+  return rel === 'migrations' || rel.startsWith(`migrations${path.sep}`);
+}
+
+function isTestSource(rel) {
+  const tests = path.join('src', '__tests__');
+  return rel === tests || rel.startsWith(`${tests}${path.sep}`);
+}
+
+function isSourceArtifact(rel) {
+  return rel.endsWith('.map') || rel.endsWith('.ts');
+}
+
+function shouldCopyDistEntry(src, distDir) {
+  const rel = path.relative(distDir, src);
+  return !rel || (!isRedundantMigration(rel) && !isTestSource(rel) && !isSourceArtifact(rel));
+}
+
 function copyDist(distDir, outDir) {
   const entry = path.join(distDir, 'server.js');
   if (!fs.existsSync(entry)) {
@@ -76,16 +95,7 @@ function copyDist(distDir, outDir) {
   const dest = path.join(outDir, 'dist');
   fs.cpSync(distDir, dest, {
     recursive: true,
-    filter: (src) => {
-      const rel = path.relative(distDir, src);
-      if (!rel) return true;
-      // Runtime reads dist/src/migrations. The top-level copy is redundant.
-      if (rel === 'migrations' || rel.startsWith(`migrations${path.sep}`)) return false;
-      if (rel === path.join('src', '__tests__') ||
-          rel.startsWith(`${path.join('src', '__tests__')}${path.sep}`)) return false;
-      if (rel.endsWith('.map') || rel.endsWith('.ts')) return false;
-      return true;
-    },
+    filter: (src) => shouldCopyDistEntry(src, distDir),
   });
 
   if (!fs.existsSync(path.join(dest, 'src', 'migrations'))) {
@@ -253,7 +263,7 @@ async function main() {
   console.log(`[stage] ready: ${outDir} (${sizeMb} MB, node ${args.nodeVersion})`);
 }
 
-export { parseArgs };
+export { parseArgs, shouldCopyDistEntry };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {

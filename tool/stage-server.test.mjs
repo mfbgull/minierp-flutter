@@ -3,9 +3,29 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs } from './stage-server.mjs';
+import { parseArgs, shouldCopyDistEntry } from './stage-server.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./stage-server.mjs', import.meta.url));
+
+test('copy filter keeps the root, runtime migrations, and ordinary runtime files', () => {
+  const dist = path.resolve('compiled');
+  assert.equal(shouldCopyDistEntry(dist, dist), true);
+  assert.equal(shouldCopyDistEntry(path.join(dist, 'src', 'migrations', '001.js'), dist), true);
+  assert.equal(shouldCopyDistEntry(path.join(dist, 'src', 'server.js'), dist), true);
+});
+
+test('copy filter excludes redundant migrations, tests, maps, and TypeScript', () => {
+  const dist = path.resolve('compiled');
+  for (const filename of [
+    path.join(dist, 'migrations', '001.js'),
+    path.join(dist, 'src', '__tests__'),
+    path.join(dist, 'src', '__tests__', 'fixture.js'),
+    path.join(dist, 'src', 'server.js.map'),
+    path.join(dist, 'src', 'server.ts'),
+  ]) {
+    assert.equal(shouldCopyDistEntry(filename, dist), false, filename);
+  }
+});
 
 test('parseArgs preserves default paths and runtime version', () => {
   const args = parseArgs(['--out', 'build/server-stage']);
