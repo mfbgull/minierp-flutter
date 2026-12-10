@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  parseArgs, prunePrebuildDirectories, shouldCopyDistEntry, stageRuntime,
+  parseArgs, prunePrebuildDirectories, shouldCopyDistEntry, stagePayload, stageRuntime,
 } from './stage-server.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./stage-server.mjs', import.meta.url));
@@ -184,6 +184,93 @@ test('prebuild pruning keeps only the selected target binary', (t) => {
   assert.deepEqual(fs.readdirSync(selectedDir), ['bcrypt.glibc.node']);
   assert.equal(fs.existsSync(foreignDir), false);
   assert.equal(fs.readFileSync(selected, 'utf8'), 'keep');
+});
+
+function stagedArgs(overrides = {}) {
+  return {
+    dist: 'compiled', out: 'payload', nodeVersion: '24.1.0',
+    skipNpm: false, skipRuntime: false, ...overrides,
+  };
+}
+
+function recordingSteps(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stage-coordinator-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const calls = [];
+  const step = (name, result) => (...args) => {
+    calls.push([name, ...args]);
+    return result;
+  };
+  return {
+    root, calls,
+    removeOutput: step('removeOutput'),
+    createOutput: step('createOutput'),
+    copyDist: step('copyDist'),
+    copyPackageFiles: step('copyPackageFiles'),
+    installProductionDeps: step('installProductionDeps'),
+    pruneBcryptPrebuilds: step('pruneBcryptPrebuilds'),
+    stageRuntime: step('stageRuntime', Promise.resolve()),
+    smokeNativeModules: step('smokeNativeModules'),
+    directorySize: step('directorySize', 1024 * 1024),
+    log: step('log'),
+  };
+}
+
+test('stagePayload preserves the complete operation order and ready message', async (t) => {
+  const steps = recordingSteps(t);
+  const args = stagedArgs({ out: path.join(steps.root, 'payload') });
+
+  const result = await stagePayload(args, steps);
+
+  assert.equal(result, args.out);
+  assert.deepEqual(steps.calls.map(([name]) => name), [
+    'removeOutput', 'createOutput', 'copyDist', 'copyPackageFiles',
+    'installProductionDeps', 'pruneBcryptPrebuilds', 'stageRuntime',
+    'smokeNativeModules', 'directorySize', 'log',
+  ]);
+  assert.deepEqual(steps.calls.at(-1), [
+    'log', `[stage] ready: ${args.out} (1.0 MB, node 24.1.0)`,
+  ]);
+});
+
+test('stagePayload honors both skip flags and still copies and reports output', async (t) => {
+  const steps = recordingSteps(t);
+  const args = stagedArgs({ out: path.join(steps.root, 'payload'), skipNpm: true, skipRuntime: true });
+
+  await stagePayload(args, steps);
+
+  assert.deepEqual(steps.calls.map(([name]) => name), [
+    'removeOutput', 'createOutput', 'copyDist', 'copyPackageFiles', 'directorySize', 'log',
+  ]);
+});
+
+test('stagePayload stops after a failed dependency install', async (t) => {
+  const steps = recordingSteps(t);
+  steps.installProductionDeps = (...args) => {
+    steps.calls.push(['installProductionDeps', ...args]);
+    throw new Error('npm install failed');
+  };
+
+  await assert.rejects(stagePayload(stagedArgs({ out: steps.root }), steps), /npm install failed/);
+  assert.deepEqual(steps.calls.map(([name]) => name), [
+    'removeOutput', 'createOutput', 'copyDist', 'copyPackageFiles', 'installProductionDeps',
+  ]);
+});
+
+test('stagePayload removes the previous output before creating a clean directory', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stage-output-reset-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const out = path.join(root, 'payload');
+  fs.mkdirSync(out);
+  fs.writeFileSync(path.join(out, 'stale'), 'old');
+
+  await stagePayload(stagedArgs({ out, skipNpm: true, skipRuntime: true }), {
+    ...{
+      copyDist: () => {}, copyPackageFiles: () => {}, directorySize: () => 0, log: () => {},
+    },
+  });
+
+  assert.deepEqual(fs.readdirSync(out), []);
 });
 
 test('copy filter keeps the root, runtime migrations, and ordinary runtime files', () => {

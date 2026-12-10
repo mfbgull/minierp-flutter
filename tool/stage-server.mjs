@@ -282,32 +282,65 @@ function directorySize(dir) {
   return total;
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  const outDir = args.out;
-
-  rmrf(outDir);
-  fs.mkdirSync(outDir, { recursive: true });
-
-  copyDist(path.resolve(args.dist), outDir);
-  copyPackageFiles(outDir);
-  // Runtime data directories (database, uploads, logs) are deliberately NOT
-  // created here: the client always launches the server with
-  // DATABASE_PATH/UPLOADS_DIR/JWT state in the per-user data directory
-  // (BackendPaths.resolveDataDir), so payload fallback dirs would be inert —
-  // and shipped empty shells invited readers to think the package carried
-  // data (docs/bugs.md BUG-009).
-
-  if (!args.skipNpm) installProductionDeps(outDir);
-  if (!args.skipNpm) pruneBcryptPrebuilds(outDir);
-  if (!args.skipRuntime) await stageRuntime(outDir, args.nodeVersion);
-  if (!args.skipRuntime) smokeNativeModules(outDir);
-
-  const sizeMb = (directorySize(outDir) / 1024 / 1024).toFixed(1);
-  console.log(`[stage] ready: ${outDir} (${sizeMb} MB, node ${args.nodeVersion})`);
+function stagingSteps() {
+  return {
+    removeOutput: rmrf,
+    createOutput: (outDir) => fs.mkdirSync(outDir, { recursive: true }),
+    copyDist,
+    copyPackageFiles,
+    installProductionDeps,
+    pruneBcryptPrebuilds,
+    stageRuntime,
+    smokeNativeModules,
+    directorySize,
+    log: console.log,
+  };
 }
 
-export { parseArgs, shouldCopyDistEntry, stageRuntime };
+function prepareOutput(outDir, steps) {
+  steps.removeOutput(outDir);
+  steps.createOutput(outDir);
+}
+
+function copyPayloadInputs(args, outDir, steps) {
+  steps.copyDist(path.resolve(args.dist), outDir);
+  steps.copyPackageFiles(outDir);
+}
+
+async function stageOptionalDependencies(args, outDir, steps) {
+  if (args.skipNpm) return;
+  steps.installProductionDeps(outDir);
+  steps.pruneBcryptPrebuilds(outDir);
+}
+
+async function stageOptionalRuntime(args, outDir, steps) {
+  if (args.skipRuntime) return;
+  await steps.stageRuntime(outDir, args.nodeVersion);
+  steps.smokeNativeModules(outDir);
+}
+
+function reportPayload(outDir, args, steps) {
+  const sizeMb = (steps.directorySize(outDir) / 1024 / 1024).toFixed(1);
+  steps.log(`[stage] ready: ${outDir} (${sizeMb} MB, node ${args.nodeVersion})`);
+}
+
+async function stagePayload(args, overrides = {}) {
+  const steps = Object.assign(stagingSteps(), overrides);
+  const outDir = args.out;
+  prepareOutput(outDir, steps);
+  copyPayloadInputs(args, outDir, steps);
+  await stageOptionalDependencies(args, outDir, steps);
+  await stageOptionalRuntime(args, outDir, steps);
+  reportPayload(outDir, args, steps);
+  return outDir;
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  await stagePayload(args);
+}
+
+export { parseArgs, shouldCopyDistEntry, stagePayload, stageRuntime };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
