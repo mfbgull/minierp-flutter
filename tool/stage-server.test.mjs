@@ -6,7 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs, shouldCopyDistEntry, stageRuntime } from './stage-server.mjs';
+import {
+  parseArgs, prunePrebuildDirectories, shouldCopyDistEntry, stageRuntime,
+} from './stage-server.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./stage-server.mjs', import.meta.url));
 
@@ -153,6 +155,35 @@ test('stageRuntime cleans its temporary directory when extraction fails', async 
     log: () => {},
   }), /tar failed/);
   assert.deepEqual(fs.readdirSync(temp), []);
+});
+
+test('prebuild pruning leaves a missing prebuild directory unchanged', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stage-prebuild-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const prebuilds = path.join(root, 'prebuilds');
+
+  assert.doesNotThrow(() => prunePrebuildDirectories(prebuilds, path.join(prebuilds, 'linux-x64', 'bcrypt.node')));
+  assert.equal(fs.existsSync(prebuilds), false);
+});
+
+test('prebuild pruning keeps only the selected target binary', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stage-prebuild-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const prebuilds = path.join(root, 'prebuilds');
+  const selectedDir = path.join(prebuilds, 'linux-x64');
+  const foreignDir = path.join(prebuilds, 'darwin-arm64');
+  fs.mkdirSync(selectedDir, { recursive: true });
+  fs.mkdirSync(foreignDir, { recursive: true });
+  const selected = path.join(selectedDir, 'bcrypt.glibc.node');
+  fs.writeFileSync(selected, 'keep');
+  fs.writeFileSync(path.join(selectedDir, 'bcrypt.musl.node'), 'remove');
+  fs.writeFileSync(path.join(foreignDir, 'bcrypt.node'), 'remove');
+
+  prunePrebuildDirectories(prebuilds, selected);
+
+  assert.deepEqual(fs.readdirSync(selectedDir), ['bcrypt.glibc.node']);
+  assert.equal(fs.existsSync(foreignDir), false);
+  assert.equal(fs.readFileSync(selected, 'utf8'), 'keep');
 });
 
 test('copy filter keeps the root, runtime migrations, and ordinary runtime files', () => {

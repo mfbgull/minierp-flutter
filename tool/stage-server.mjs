@@ -121,26 +121,36 @@ function installProductionDeps(outDir) {
   });
 }
 
+function pruneTargetFiles(targetDir, selected, fileSystem, remove) {
+  for (const file of fileSystem.readdirSync(targetDir)) {
+    const binary = path.join(targetDir, file);
+    if (binary !== selected) remove(binary);
+  }
+}
+
+function prunePrebuildTargets(prebuilds, selected, fileSystem, remove) {
+  const selectedDir = path.dirname(selected);
+  for (const target of fileSystem.readdirSync(prebuilds)) {
+    const targetDir = path.join(prebuilds, target);
+    if (targetDir === selectedDir) pruneTargetFiles(targetDir, selected, fileSystem, remove);
+    else remove(targetDir);
+  }
+}
+
+export function prunePrebuildDirectories(prebuilds, selected, dependencies = {}) {
+  const fileSystem = dependencies.fileSystem ?? fs;
+  const remove = dependencies.remove ?? rmrf;
+  if (!fileSystem.existsSync(prebuilds)) return;
+  prunePrebuildTargets(prebuilds, selected, fileSystem, remove);
+}
+
 export function pruneBcryptPrebuilds(outDir) {
   const require = createRequire(path.join(outDir, 'package.json'));
   const bcryptDir = path.dirname(require.resolve('bcrypt/package.json'));
   const bcryptRequire = createRequire(path.join(bcryptDir, 'package.json'));
   const selected = bcryptRequire('node-gyp-build').path(bcryptDir);
-  // npm ships every platform/libc variant. linuxdeploy scans even unused ELFs,
-  // so retain only the addon bcrypt's loader would actually use on this target.
-  const prebuilds = path.join(bcryptDir, 'prebuilds');
-  if (!fs.existsSync(prebuilds)) return;
-  for (const target of fs.readdirSync(prebuilds)) {
-    const targetDir = path.join(prebuilds, target);
-    if (targetDir !== path.dirname(selected)) {
-      rmrf(targetDir);
-      continue;
-    }
-    for (const file of fs.readdirSync(targetDir)) {
-      const binary = path.join(targetDir, file);
-      if (binary !== selected) rmrf(binary);
-    }
-  }
+  // Keep only the platform/libc binary that bcrypt's loader selects.
+  prunePrebuildDirectories(path.join(bcryptDir, 'prebuilds'), selected);
 }
 
 function runtimeArtifact(version, platform, arch) {
