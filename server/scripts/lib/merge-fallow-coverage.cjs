@@ -12,26 +12,34 @@ function isProjectScript(filename) {
   return relative.startsWith('scripts/') || relative.startsWith('server/scripts/');
 }
 
-function mappedScriptSource(filename, cachedMap, capturedAt) {
-  const source = fs.readFileSync(filename, 'utf8');
-  if (!cachedMap) {
-    if (filename.endsWith('.ts')) return undefined;
-    if (fs.statSync(filename).mtimeMs > capturedAt) return undefined;
-    return { source };
-  }
+function unmappedSource(filename, source, capturedAt) {
+  if (filename.endsWith('.ts') || fs.statSync(filename).mtimeMs > capturedAt) return undefined;
+  return { source };
+}
+
+function cachedSourceMatches(source, cachedMap) {
   const originals = cachedMap.data?.sourcesContent;
-  if (originals?.length !== 1 || originals[0] !== source) return undefined;
+  return originals?.length === 1 && originals[0] === source;
+}
+
+function transpileMappedSource(source, filename, cachedMap) {
   compiler ??= require('ts-node').create({
     project: path.join(root, 'server/tsconfig.test.json'),
     transpileOnly: true,
   });
   const generated = compiler.compile(source, filename);
   const lengths = generated.split('\n').map(line => line.length);
-  if (lengths.length !== cachedMap.lineLengths.length
-      || lengths.some((length, index) => length !== cachedMap.lineLengths[index])) {
-    throw new Error(`Compiled coverage offsets do not match ${filename}`);
-  }
+  const offsetsMatch = lengths.length === cachedMap.lineLengths.length
+    && lengths.every((length, index) => length === cachedMap.lineLengths[index]);
+  if (!offsetsMatch) throw new Error(`Compiled coverage offsets do not match ${filename}`);
   return { source: generated, sourceMap: { sourcemap: cachedMap.data } };
+}
+
+function mappedScriptSource(filename, cachedMap, capturedAt) {
+  const source = fs.readFileSync(filename, 'utf8');
+  if (!cachedMap) return unmappedSource(filename, source, capturedAt);
+  if (!cachedSourceMatches(source, cachedMap)) return undefined;
+  return transpileMappedSource(source, filename, cachedMap);
 }
 
 async function mergeCapture(coverage, capturePath, alreadyInstrumented) {
@@ -86,4 +94,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { mergeFallowCoverage };
+module.exports = { mappedScriptSource, mergeFallowCoverage };
