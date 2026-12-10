@@ -17,15 +17,29 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+function smokeOptions() {
+  return {
+    '--server': { key: 'server', parse: (value) => path.resolve(value) },
+    '--timeout': { key: 'timeout', parse: Number },
+    '--keep': { key: 'keep', parse: () => true, flag: true },
+  };
+}
+
+function parseOption(argv, index, args, options) {
+  const option = options[argv[index]];
+  if (!option) throw new Error(`Unknown argument: ${argv[index]}`);
+  args[option.key] = option.parse(option.flag ? undefined : argv[index + 1]);
+  return index + Number(!option.flag);
+}
+
 function parseArgs(argv) {
   const args = { server: null, timeout: 120_000, keep: false };
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--server') args.server = path.resolve(argv[++i]);
-    else if (arg === '--timeout') args.timeout = Number(argv[++i]);
-    else if (arg === '--keep') args.keep = true;
-    else throw new Error(`Unknown argument: ${arg}`);
-  }
+  const options = smokeOptions();
+  for (let i = 0; i < argv.length; i += 1) i += parseOption(argv, i, args, options);
+  return requireServer(args);
+}
+
+function requireServer(args) {
   if (!args.server) throw new Error('--server is required');
   return args;
 }
@@ -111,85 +125,169 @@ function stop(child) {
   });
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  const serverDir = args.server;
-  const entry = path.join(serverDir, 'dist', 'server.js');
-  if (!fs.existsSync(entry)) throw new Error(`missing ${entry}`);
+function validatePayload(serverDir, fileSystem = fs, pathImpl = path, platform = process.platform) {
+  const entry = pathImpl.join(serverDir, 'dist', 'server.js');
+  if (!fileSystem.existsSync(entry)) throw new Error(`missing ${entry}`);
+  const binary = pathImpl.join(serverDir, 'runtime', platform === 'win32' ? 'node.exe' : 'node');
+  if (!fileSystem.existsSync(binary)) throw new Error(`missing bundled runtime: ${binary}`);
+  return { entry, binary };
+}
 
-  const binary = path.join(
-    serverDir,
-    'runtime',
-    process.platform === 'win32' ? 'node.exe' : 'node',
-  );
-  if (!fs.existsSync(binary)) throw new Error(`missing bundled runtime: ${binary}`);
-
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'minierp-smoke-'));
+function prepareSmokeData(dataDir, fileSystem = fs, pathImpl = path) {
   for (const dir of ['server', 'database', 'backups', 'uploads', 'logs']) {
-    fs.mkdirSync(path.join(dataDir, dir), { recursive: true });
+    fileSystem.mkdirSync(pathImpl.join(dataDir, dir), { recursive: true });
   }
+  return {
+    portFile: pathImpl.join(dataDir, 'server.port'),
+    pidFile: pathImpl.join(dataDir, 'server.pid'),
+  };
+}
 
-  const portFile = path.join(dataDir, 'server.port');
-  const pidFile = path.join(dataDir, 'server.pid');
+function createServerEnv(dataDir, portFile, pidFile, inheritedEnv = process.env, pathImpl = path) {
   const env = {
-    ...process.env,
+    ...inheritedEnv,
     NODE_ENV: 'production',
     PORT: '0',
     HOST: '127.0.0.1',
     JWT_SECRET: 'smoke-only-jwt-secret-0123456789abcdef',
     DEFAULT_ADMIN_PASSWORD: 'Smoke-Test-Password-2026!',
     ALLOWED_ORIGINS: 'http://127.0.0.1',
-    DATABASE_PATH: path.join(dataDir, 'database'),
-    BACKUP_DIR: path.join(dataDir, 'backups'),
-    UPLOADS_DIR: path.join(dataDir, 'uploads'),
-    LOG_DIR: path.join(dataDir, 'logs'),
+    DATABASE_PATH: pathImpl.join(dataDir, 'database'),
+    BACKUP_DIR: pathImpl.join(dataDir, 'backups'),
+    UPLOADS_DIR: pathImpl.join(dataDir, 'uploads'),
+    LOG_DIR: pathImpl.join(dataDir, 'logs'),
     SERVE_CLIENT: 'false',
     PORT_FILE: portFile,
     PID_FILE: pidFile,
   };
   delete env.MINIERP_PARENT_PID;
+  return env;
+}
 
-  const output = [];
-  const onLog = (line) => {
-    output.push(line);
-    if (output.length > 200) output.shift();
+function captureOutput(maxLines = 200) {
+  const lines = [];
+  return {
+    add(chunk) {
+      lines.push(String(chunk));
+      if (lines.length > maxLines) lines.shift();
+    },
+    text: () => lines.join(''),
   };
+}
 
-  console.log(`[smoke] starting ${binary} ${entry}`);
-  const child = spawn(binary, [entry], {
-    cwd: path.join(dataDir, 'server'),
+function startServer(binary, entry, dataDir, env, onLog, spawnImpl = spawn, pathImpl = path) {
+  const child = spawnImpl(binary, [entry], {
+    cwd: pathImpl.join(dataDir, 'server'),
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-  child.stdout.on('data', (chunk) => onLog(String(chunk)));
-  child.stderr.on('data', (chunk) => onLog(String(chunk)));
-
-  let failure = null;
-  try {
-    const health = await waitForHealth(portFile, args.timeout, onLog);
-    if (!fs.existsSync(path.join(dataDir, 'database', 'erp.db'))) {
-      throw new Error('database/erp.db was not created');
-    }
-    console.log(`[smoke] healthy: ${JSON.stringify(health.body).slice(0, 160)}`);
-  } catch (error) {
-    failure = error;
-  } finally {
-    await stop(child);
-  }
-
-  if (failure) {
-    console.error(`[smoke] failed: ${failure.message}`);
-    console.error('[smoke] last server output:');
-    console.error(output.join(''));
-    console.error(`[smoke] data dir kept at ${dataDir}`);
-    process.exit(1);
-  }
-
-  if (!args.keep) fs.rmSync(dataDir, { recursive: true, force: true });
-  console.log('[smoke] ok');
+  child.stdout.on('data', onLog);
+  child.stderr.on('data', onLog);
+  return child;
 }
 
-export { checkHealth, isHealthyStatus, parseArgs, readPort, waitForHealth };
+async function checkStagedServer(portFile, timeout, dataDir, onLog, fileSystem = fs, pathImpl = path, healthCheck = waitForHealth) {
+  const health = await healthCheck(portFile, timeout, onLog);
+  if (!fileSystem.existsSync(pathImpl.join(dataDir, 'database', 'erp.db'))) {
+    throw new Error('database/erp.db was not created');
+  }
+  return health;
+}
+
+async function runServerCheck(child, portFile, timeout, dataDir, onLog, dependencies = {}) {
+  try {
+    return {
+      health: await checkStagedServer(
+        portFile, timeout, dataDir, onLog,
+        dependencies.fileSystem, dependencies.pathImpl, dependencies.healthCheck,
+      ),
+      failure: null,
+    };
+  } catch (failure) {
+    return { health: null, failure };
+  } finally {
+    await (dependencies.stopImpl ?? stop)(child);
+  }
+}
+
+function smokeRuntime(dependencies) {
+  return Object.assign({
+    fileSystem: fs,
+    pathImpl: path,
+    temp: os.tmpdir,
+    spawnImpl: spawn,
+    logger: console,
+  }, dependencies);
+}
+
+function createSmokeContext(args, dependencies, runtime) {
+  const { fileSystem, pathImpl } = runtime;
+  const { entry, binary } = validatePayload(args.server, fileSystem, pathImpl, dependencies.platform);
+  const dataDir = fileSystem.mkdtempSync(pathImpl.join(runtime.temp(), 'minierp-smoke-'));
+  const { portFile, pidFile } = prepareSmokeData(dataDir, fileSystem, pathImpl);
+  const env = createServerEnv(dataDir, portFile, pidFile, dependencies.env, pathImpl);
+  const output = captureOutput();
+  const onLog = (line) => output.add(line);
+  return { args, dataDir, entry, binary, portFile, output, onLog, env };
+}
+
+function prepareSmokeRun(args, dependencies) {
+  const runtime = smokeRuntime(dependencies);
+  const context = createSmokeContext(args, dependencies, runtime);
+  runtime.logger.log(`[smoke] starting ${context.binary} ${context.entry}`);
+  context.child = startServer(
+    context.binary, context.entry, context.dataDir, context.env, context.onLog,
+    runtime.spawnImpl, runtime.pathImpl,
+  );
+  return {
+    ...context,
+    ...runtime,
+    checkDependencies: {
+      fileSystem: runtime.fileSystem,
+      pathImpl: runtime.pathImpl,
+      healthCheck: dependencies.healthCheck,
+      stopImpl: dependencies.stopImpl,
+    },
+  };
+}
+
+function finishSmokeRun(context, result) {
+  if (result.failure) {
+    reportFailure(result.failure, context.output.text(), context.dataDir, context.logger);
+    return false;
+  }
+
+  context.logger.log(`[smoke] healthy: ${JSON.stringify(result.health.body).slice(0, 160)}`);
+  if (!context.args.keep) context.fileSystem.rmSync(context.dataDir, { recursive: true, force: true });
+  context.logger.log('[smoke] ok');
+  return true;
+}
+
+async function runSmoke(args, dependencies = {}) {
+  const context = prepareSmokeRun(args, dependencies);
+  const result = await runServerCheck(
+    context.child, context.portFile, args.timeout, context.dataDir, context.onLog,
+    context.checkDependencies,
+  );
+  return finishSmokeRun(context, result);
+}
+
+function reportFailure(failure, output, dataDir, logger = console) {
+  logger.error(`[smoke] failed: ${failure.message}`);
+  logger.error('[smoke] last server output:');
+  logger.error(output);
+  logger.error(`[smoke] data dir kept at ${dataDir}`);
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (!await runSmoke(args)) process.exit(1);
+}
+
+export {
+  checkHealth, createServerEnv, isHealthyStatus, parseArgs, readPort,
+  runSmoke, runServerCheck, waitForHealth,
+};
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   main().catch((error) => {

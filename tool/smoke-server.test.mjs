@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isHealthyStatus, parseArgs, readPort, waitForHealth } from './smoke-server.mjs';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  isHealthyStatus, parseArgs, readPort, runSmoke, waitForHealth,
+} from './smoke-server.mjs';
 
 function fakeFs(portFile, value) {
   return {
@@ -104,6 +110,103 @@ test('retries non-OK and invalid JSON responses', async () => {
   });
   assert.equal(result.port, 4323);
   assert.equal(attempts, 3);
+});
+
+function createFixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'smoke-server-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const server = path.join(root, 'payload');
+  fs.mkdirSync(path.join(server, 'dist'), { recursive: true });
+  fs.mkdirSync(path.join(server, 'runtime'), { recursive: true });
+  fs.writeFileSync(path.join(server, 'dist', 'server.js'), '');
+  fs.writeFileSync(path.join(server, 'runtime', 'node'), '');
+  return { root, server };
+}
+
+function fakeChild() {
+  return { stdout: new EventEmitter(), stderr: new EventEmitter() };
+}
+
+function fakeLogger() {
+  return { logs: [], errors: [], log(...args) { this.logs.push(args.join(' ')); }, error(...args) { this.errors.push(args.join(' ')); } };
+}
+
+test('runSmoke removes data after success and keeps it when requested', async (t) => {
+  const { root, server } = createFixture(t);
+  for (const keep of [false, true]) {
+    const logger = fakeLogger();
+    let dataDir;
+    let stopped = 0;
+    const child = fakeChild();
+    child.stdout.emit('data', Buffer.from('startup output'));
+    const result = await runSmoke({ server, timeout: 20, keep }, {
+      temp: () => root,
+      spawnImpl: (_binary, _args, options) => {
+        dataDir = path.dirname(options.env.DATABASE_PATH);
+        assert.equal(options.cwd, path.join(dataDir, 'server'));
+        assert.equal(options.env.NODE_ENV, 'production');
+        assert.equal(options.env.PORT, '0');
+        assert.equal(options.env.HOST, '127.0.0.1');
+        assert.equal(options.env.EXISTING, 'kept');
+        assert.equal('MINIERP_PARENT_PID' in options.env, false);
+        assert.deepEqual(options.stdio, ['ignore', 'pipe', 'pipe']);
+        fs.writeFileSync(path.join(options.env.DATABASE_PATH, 'erp.db'), '');
+        return child;
+      },
+      healthCheck: async () => ({ port: 4321, body: { status: 'ok' } }),
+      stopImpl: async () => { stopped += 1; },
+      logger,
+      env: { MINIERP_PARENT_PID: '123', EXISTING: 'kept' },
+    });
+    assert.equal(result, true);
+    assert.equal(stopped, 1);
+    assert.equal(fs.existsSync(dataDir), keep);
+    assert.equal(logger.logs.at(-1), '[smoke] ok');
+  }
+});
+
+test('runSmoke preserves diagnostics and temp data after health failure, then stops child', async (t) => {
+  const { root, server } = createFixture(t);
+  const logger = fakeLogger();
+  let dataDir;
+  let stopped = 0;
+  const child = fakeChild();
+  const result = await runSmoke({ server, timeout: 20, keep: false }, {
+    temp: () => root,
+    spawnImpl: (_binary, _args, options) => {
+      dataDir = path.dirname(options.env.DATABASE_PATH);
+      queueMicrotask(() => child.stderr.emit('data', Buffer.from('server boot failed')));
+      return child;
+    },
+    healthCheck: async () => { throw new Error('server did not become healthy within 20 ms'); },
+    stopImpl: async () => { stopped += 1; },
+    logger,
+  });
+  assert.equal(result, false);
+  assert.equal(stopped, 1);
+  assert.equal(fs.existsSync(dataDir), true);
+  assert.deepEqual(logger.errors, [
+    '[smoke] failed: server did not become healthy within 20 ms',
+    '[smoke] last server output:',
+    'server boot failed',
+    `[smoke] data dir kept at ${dataDir}`,
+  ]);
+});
+
+test('runSmoke stops child and keeps diagnostics when database creation fails', async (t) => {
+  const { root, server } = createFixture(t);
+  const logger = fakeLogger();
+  let stopped = false;
+  const result = await runSmoke({ server, timeout: 20, keep: true }, {
+    temp: () => root,
+    spawnImpl: () => fakeChild(),
+    healthCheck: async () => ({ port: 4321, body: { status: 'ok' } }),
+    stopImpl: async () => { stopped = true; },
+    logger,
+  });
+  assert.equal(result, false);
+  assert.equal(stopped, true);
+  assert.match(logger.errors[0], /database\/erp\.db was not created/);
 });
 
 test('times out with the existing error text', async () => {
