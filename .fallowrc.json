@@ -29,6 +29,7 @@
     "scripts/openspec-archive-guard.test.js",
     "server/scripts/lib/merge-fallow-coverage.cjs",
     "tool/smoke-server.test.mjs",
+    "tool/stage-server.test.mjs",
     "scripts/unapplied-cash-fixture.test.cjs",
     "docs/test-migration-order.ts",
     "docs/superpowers/verification/*.cjs",

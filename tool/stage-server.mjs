@@ -27,6 +27,29 @@ import { fileURLToPath } from 'node:url';
 const TOOL_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(TOOL_DIR, '..');
 
+function printHelp() {
+  console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('*/')[0]);
+  process.exit(0);
+}
+
+const ARGUMENT_OPTIONS = {
+  '--dist': { takesValue: true, apply: (args, value) => { args.dist = path.resolve(value); } },
+  '--out': { takesValue: true, apply: (args, value) => { args.out = path.resolve(value); } },
+  '--node-version': { takesValue: true, apply: (args, value) => { args.nodeVersion = value; } },
+  '--skip-npm': { takesValue: false, apply: (args) => { args.skipNpm = true; } },
+  '--skip-runtime': { takesValue: false, apply: (args) => { args.skipRuntime = true; } },
+  '--help': { takesValue: false, apply: printHelp },
+  '-h': { takesValue: false, apply: printHelp },
+};
+
+function parseArgument(argv, index, args) {
+  const option = argv[index];
+  const definition = ARGUMENT_OPTIONS[option];
+  if (!definition) throw new Error(`Unknown argument: ${option}`);
+  definition.apply(args, argv[index + 1]);
+  return index + Number(definition.takesValue);
+}
+
 function parseArgs(argv) {
   const args = {
     dist: path.join(REPO_ROOT, 'server', 'dist'),
@@ -35,20 +58,7 @@ function parseArgs(argv) {
     skipNpm: false,
     skipRuntime: false,
   };
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--dist') args.dist = path.resolve(argv[++i]);
-    else if (arg === '--out') args.out = path.resolve(argv[++i]);
-    else if (arg === '--node-version') args.nodeVersion = argv[++i];
-    else if (arg === '--skip-npm') args.skipNpm = true;
-    else if (arg === '--skip-runtime') args.skipRuntime = true;
-    else if (arg === '--help' || arg === '-h') {
-      console.log(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('*/')[0]);
-      process.exit(0);
-    } else {
-      throw new Error(`Unknown argument: ${arg}`);
-    }
-  }
+  for (let i = 0; i < argv.length; i += 1) i = parseArgument(argv, i, args);
   if (!args.out) throw new Error('--out is required');
   return args;
 }
@@ -242,6 +252,8 @@ async function main() {
   const sizeMb = (directorySize(outDir) / 1024 / 1024).toFixed(1);
   console.log(`[stage] ready: ${outDir} (${sizeMb} MB, node ${args.nodeVersion})`);
 }
+
+export { parseArgs };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
