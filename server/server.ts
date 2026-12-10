@@ -16,6 +16,7 @@ import { startBackupScheduler } from './src/services/backupService';
 import { runExpiryDetection } from './src/boot/expiryDetection';
 import { getLocalIP } from './src/utils/localNetwork';
 import { startParentWatchdog } from './src/utils/parentWatchdog';
+import { logServerListening, runBootTasksThenListen } from './src/boot/serverStartup';
 
 const PORT = parseInt(process.env.PORT || '3011', 10);
 const HOST = process.env.BIND_ADDRESS || process.env.HOST || '127.0.0.1';
@@ -114,43 +115,22 @@ startParentWatchdog(() => gracefulExit(0));
 
 // Async seed gate (spec 2.1): the admin user is hashed off the event
 // loop — hold the bind until the row exists so early logins can't race it.
-void dbSeedReady.then(async () => {
-  // Expired-stock boot task (plan Phase 2): migrations (including the
-  // EXPIRED warehouse seed) have run inside `import db from
-  // './src/config/database'`, and dbSeedReady guarantees the admin user
-  // exists. Runs synchronously (better-sqlite3) BEFORE listen, so no
-  // request can observe a half-swept valuation; the delay is bounded by
-  // the candidate count.
-  try {
-    const sweep = runExpiryDetection(db);
-    if (sweep.failed > 0) {
-      logger.warn(`Expiry detection: ${sweep.failed} batch(es) failed and will retry on next boot`);
-    }
-  } catch (err) {
-    // Missing EXPIRED warehouse (migration bug) or a hard sweep failure:
-    // log loud and continue serving — never block the app on this task.
-    logger.error('Expiry detection boot task failed:', err);
-  }
-
-  server = app.listen(PORT, HOST, () => {
-    const address = server.address();
-    const actualPort = typeof address === 'object' && address !== null ? address.port : PORT;
-    if (PORT_FILE) {
-      try {
-        writeRuntimeFile(PORT_FILE, String(actualPort));
-      } catch (error) {
-        logger.error('Failed to write PORT_FILE:', error);
-      }
-    }
-    console.log('\n=================================');
-    console.log('🚀 Mini ERP Server Started');
-    console.log('=================================');
-    console.log(`📍 Local:    http://127.0.0.1:${actualPort}`);
-    if (HOST !== '127.0.0.1' && HOST !== 'localhost') {
-      console.log(`📍 Network:  http://${getLocalIP()}:${actualPort}`);
-    }
-    console.log(`🗄️  Database: SQLite (${dbPath})`);
-    console.log('=================================\n');
+void dbSeedReady.then(() => {
+  // Run synchronously before binding so no request sees a partial expiry sweep.
+  runBootTasksThenListen(db, runExpiryDetection, logger, () => {
+    server = app.listen(PORT, HOST, () => {
+      logServerListening({
+        server,
+        port: PORT,
+        host: HOST,
+        portFile: PORT_FILE,
+        dbPath,
+        writeRuntimeFile,
+        getLocalIP,
+        log: (...messages) => console.log(...messages),
+        error: (message, error) => logger.error(message, error),
+      });
+    });
   });
 });
 
