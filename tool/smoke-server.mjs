@@ -15,6 +15,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 function parseArgs(argv) {
   const args = { server: null, timeout: 120_000, keep: false };
@@ -33,36 +34,61 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function waitForHealth(portFile, timeoutMs, onLog) {
-  const deadline = Date.now() + timeoutMs;
-  let port = null;
+function readPort(portFile, currentPort, fileSystem, onLog) {
+  if (currentPort) return currentPort;
+  if (!fileSystem.existsSync(portFile)) return null;
+  const parsed = Number(fileSystem.readFileSync(portFile, 'utf8').trim());
+  return logValidPort(parsed, onLog);
+}
 
-  while (Date.now() < deadline) {
-    if (!port && fs.existsSync(portFile)) {
-      const raw = fs.readFileSync(portFile, 'utf8').trim();
-      const parsed = Number(raw);
-      if (Number.isInteger(parsed) && parsed > 0) {
-        port = parsed;
-        onLog(`[smoke] server port ${port}`);
-      }
-    }
-    if (port) {
-      try {
-        const response = await fetch(`http://127.0.0.1:${port}/health`, {
-          signal: AbortSignal.timeout(3000),
-        });
-        if (response.ok) {
-          const body = await response.json();
-          if (body.status === 'ok' || body.status === 'degraded') {
-            return { port, body };
-          }
-          onLog(`[smoke] health not ready: ${body.status}`);
-        }
-      } catch {
-        // Not listening yet.
-      }
-    }
-    await sleep(250);
+function logValidPort(port, onLog) {
+  if (!Number.isInteger(port) || port <= 0) return null;
+  onLog(`[smoke] server port ${port}`);
+  return port;
+}
+
+function isHealthyStatus(status) {
+  return status === 'ok' || status === 'degraded';
+}
+
+async function checkHealth(port, fetchImpl, onLog) {
+  try {
+    const response = await fetchImpl(`http://127.0.0.1:${port}/health`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) return null;
+    const body = await response.json();
+    if (isHealthyStatus(body.status)) return body;
+    onLog(`[smoke] health not ready: ${body.status}`);
+  } catch {
+    // Not listening yet, or the response is not valid JSON.
+  }
+  return null;
+}
+
+async function pollHealth(portFile, state, dependencies, onLog) {
+  state.port = readPort(portFile, state.port, dependencies.fileSystem, onLog);
+  if (!state.port) return null;
+  const body = await checkHealth(state.port, dependencies.fetchImpl, onLog);
+  if (body) return { port: state.port, body };
+  return null;
+}
+
+async function waitForHealth(portFile, timeoutMs, onLog, injectedDependencies = {}) {
+  const dependencies = {
+    now: Date.now,
+    fileSystem: fs,
+    fetchImpl: fetch,
+    sleepImpl: sleep,
+    ...injectedDependencies,
+  };
+  const deadline = dependencies.now() + timeoutMs;
+  const state = { port: null };
+
+  while (dependencies.now() < deadline) {
+    const health = await pollHealth(portFile, state, dependencies, onLog);
+    if (health) return health;
+    await dependencies.sleepImpl(250);
   }
   throw new Error(`server did not become healthy within ${timeoutMs} ms`);
 }
@@ -163,7 +189,11 @@ async function main() {
   console.log('[smoke] ok');
 }
 
-main().catch((error) => {
-  console.error(`[smoke] failed: ${error instanceof Error ? error.message : error}`);
-  process.exit(1);
-});
+export { checkHealth, isHealthyStatus, parseArgs, readPort, waitForHealth };
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main().catch((error) => {
+    console.error(`[smoke] failed: ${error instanceof Error ? error.message : error}`);
+    process.exit(1);
+  });
+}
