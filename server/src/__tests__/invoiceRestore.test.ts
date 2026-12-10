@@ -29,9 +29,15 @@ function insertInvoice(opts: {
     returnStatus: string | null;
   };
 }): { id: number; invoice_no: string } {
+  const {
+    deleted,
+    total = 50,
+    deletedFrom = { status: null, paymentStatus: null, returnStatus: null },
+  } = opts;
   invoiceSeq += 1;
   const invoiceNo = `INV-RESTORE-${invoiceSeq}`;
-  const deleted = opts.deleted ? '2026-01-02T00:00:00.000Z' : null;
+  const deletedAt = deleted ? '2026-01-02T00:00:00.000Z' : null;
+  const deletedBy = deleted ? 1 : null;
   const info = db
     .prepare(
       `INSERT INTO invoices (
@@ -43,13 +49,13 @@ function insertInvoice(opts: {
     .run(
       invoiceNo,
       customerId,
-      opts.deleted ? 'Deleted' : 'Unpaid',
-      opts.total ?? 50,
-      deleted,
-      opts.deleted ? 1 : null,
-      opts.deletedFrom?.status ?? null,
-      opts.deletedFrom?.paymentStatus ?? null,
-      opts.deletedFrom?.returnStatus ?? null
+      deleted ? 'Deleted' : 'Unpaid',
+      total,
+      deletedAt,
+      deletedBy,
+      deletedFrom.status,
+      deletedFrom.paymentStatus,
+      deletedFrom.returnStatus
     );
   return { id: Number(info.lastInsertRowid), invoice_no: invoiceNo };
 }
@@ -101,6 +107,70 @@ describe('invoice restore controller', () => {
 
   const restore = (id: number | string) =>
     request(app).post(`/api/invoices/${id}/restore`).set('Cookie', cookie);
+
+  it('creates an active invoice with the default total and no deletion metadata', () => {
+    const invoice = insertInvoice({ deleted: false });
+    const row = db
+      .prepare(
+        `SELECT status, total_amount, deleted_at, deleted_by,
+                deleted_from_status, deleted_from_payment_status,
+                deleted_from_return_status
+         FROM invoices WHERE id = ?`
+      )
+      .get(invoice.id) as {
+      status: string;
+      total_amount: number;
+      deleted_at: string | null;
+      deleted_by: number | null;
+      deleted_from_status: string | null;
+      deleted_from_payment_status: string | null;
+      deleted_from_return_status: string | null;
+    };
+
+    expect(row).toEqual({
+      status: 'Unpaid',
+      total_amount: 50,
+      deleted_at: null,
+      deleted_by: null,
+      deleted_from_status: null,
+      deleted_from_payment_status: null,
+      deleted_from_return_status: null,
+    });
+  });
+
+  it('creates a deleted invoice with its saved statuses', () => {
+    const invoice = insertInvoice({
+      deleted: true,
+      total: 125,
+      deletedFrom: { status: 'Paid', paymentStatus: 'Partially Paid', returnStatus: 'Returned' },
+    });
+    const row = db
+      .prepare(
+        `SELECT status, total_amount, deleted_at, deleted_by,
+                deleted_from_status, deleted_from_payment_status,
+                deleted_from_return_status
+         FROM invoices WHERE id = ?`
+      )
+      .get(invoice.id) as {
+      status: string;
+      total_amount: number;
+      deleted_at: string | null;
+      deleted_by: number | null;
+      deleted_from_status: string | null;
+      deleted_from_payment_status: string | null;
+      deleted_from_return_status: string | null;
+    };
+
+    expect(row).toEqual({
+      status: 'Deleted',
+      total_amount: 125,
+      deleted_at: '2026-01-02T00:00:00.000Z',
+      deleted_by: 1,
+      deleted_from_status: 'Paid',
+      deleted_from_payment_status: 'Partially Paid',
+      deleted_from_return_status: 'Returned',
+    });
+  });
 
   it('returns 404 for an unknown invoice', async () => {
     expect((await restore(999999)).status).toBe(404);
