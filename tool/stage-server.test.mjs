@@ -1,11 +1,159 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs, shouldCopyDistEntry } from './stage-server.mjs';
+import { parseArgs, shouldCopyDistEntry, stageRuntime } from './stage-server.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./stage-server.mjs', import.meta.url));
+
+function runtimeFixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stage-runtime-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const temp = path.join(root, 'temp');
+  const out = path.join(root, 'payload');
+  fs.mkdirSync(temp);
+  fs.mkdirSync(out);
+  return { root, temp, out };
+}
+
+function runtimeDownload(artifact, checksum) {
+  const archive = Buffer.from('runtime archive fixture');
+  const sha = createHash('sha256').update(archive).digest('hex');
+  const urls = [];
+  return {
+    archive,
+    urls,
+    fetchImpl: async (url) => {
+      urls.push(url);
+      if (url.endsWith('SHASUMS256.txt')) {
+        return { ok: true, text: async () => checksum ? `${sha}  ${artifact}\n` : 'other-checksum  other-file\n' };
+      }
+      return { ok: true, arrayBuffer: async () => archive };
+    },
+    sha,
+  };
+}
+
+test('stageRuntime installs the verified runtime, permissions and license, then removes temp files', async (t) => {
+  const { temp, out } = runtimeFixture(t);
+  const artifact = 'node-v24.1.0-linux-x64.tar.xz';
+  const download = runtimeDownload(artifact, true);
+  const log = [];
+  const result = await stageRuntime(out, '24.1.0', {
+    platform: 'linux', arch: 'x64', tempDir: temp,
+    fetchImpl: download.fetchImpl,
+    extractImpl: (_archive, workDir) => {
+      const extracted = path.join(workDir, 'node-v24.1.0-linux-x64');
+      fs.mkdirSync(path.join(extracted, 'bin'), { recursive: true });
+      fs.writeFileSync(path.join(extracted, 'bin', 'node'), 'runtime binary');
+      fs.writeFileSync(path.join(extracted, 'LICENSE'), 'Node license');
+      return path.basename(extracted);
+    },
+    log: (message) => log.push(message),
+  });
+
+  const binary = path.join(out, 'runtime', 'node');
+  assert.equal(result, binary);
+  assert.equal(fs.readFileSync(binary, 'utf8'), 'runtime binary');
+  assert.equal(fs.statSync(binary).mode & 0o777, 0o755);
+  assert.equal(fs.readFileSync(path.join(out, 'runtime', 'LICENSE'), 'utf8'), 'Node license');
+  assert.deepEqual(fs.readdirSync(temp), []);
+  assert.deepEqual(download.urls, [
+    'https://nodejs.org/dist/v24.1.0/node-v24.1.0-linux-x64.tar.xz',
+    'https://nodejs.org/dist/v24.1.0/SHASUMS256.txt',
+  ]);
+  assert.deepEqual(log, [
+    `[stage] downloading ${artifact}`,
+    '[stage] runtime 24.1.0 (linux-x64) staged',
+  ]);
+});
+
+test('stageRuntime stages the Windows executable without applying Unix permissions', async (t) => {
+  const { temp, out } = runtimeFixture(t);
+  const artifact = 'node-v24.1.0-win-x64.zip';
+  const download = runtimeDownload(artifact, true);
+  const result = await stageRuntime(out, '24.1.0', {
+    platform: 'win32', arch: 'x64', tempDir: temp,
+    fetchImpl: download.fetchImpl,
+    extractImpl: (_archive, workDir) => {
+      const extracted = path.join(workDir, 'node-v24.1.0-win-x64');
+      fs.mkdirSync(extracted, { recursive: true });
+      fs.writeFileSync(path.join(extracted, 'node.exe'), 'windows runtime');
+      return path.basename(extracted);
+    },
+    log: () => {},
+  });
+
+  assert.equal(result, path.join(out, 'runtime', 'node.exe'));
+  assert.equal(fs.readFileSync(result, 'utf8'), 'windows runtime');
+  assert.equal(download.urls[0], 'https://nodejs.org/dist/v24.1.0/node-v24.1.0-win-x64.zip');
+  assert.deepEqual(fs.readdirSync(temp), []);
+});
+
+test('stageRuntime rejects a missing checksum and still cleans its temporary directory', async (t) => {
+  const { temp, out } = runtimeFixture(t);
+  const artifact = 'node-v24.1.0-linux-x64.tar.xz';
+  const download = runtimeDownload(artifact, false);
+
+  await assert.rejects(stageRuntime(out, '24.1.0', {
+    platform: 'linux', arch: 'x64', tempDir: temp,
+    fetchImpl: download.fetchImpl,
+    extractImpl: () => { throw new Error('must not extract'); },
+    log: () => {},
+  }), new RegExp(`no checksum for ${artifact}`));
+  assert.deepEqual(fs.readdirSync(temp), []);
+});
+
+test('stageRuntime rejects a checksum mismatch and cleans its temporary directory', async (t) => {
+  const { temp, out } = runtimeFixture(t);
+  const artifact = 'node-v24.1.0-linux-x64.tar.xz';
+  const download = runtimeDownload(artifact, true);
+  const fetchImpl = async (url) => {
+    const response = await download.fetchImpl(url);
+    if (url.endsWith('SHASUMS256.txt')) {
+      return { ...response, text: async () => `0000  ${artifact}\n` };
+    }
+    return response;
+  };
+
+  await assert.rejects(stageRuntime(out, '24.1.0', {
+    platform: 'linux', arch: 'x64', tempDir: temp, fetchImpl,
+    extractImpl: () => { throw new Error('must not extract'); },
+    log: () => {},
+  }), /checksum mismatch/);
+  assert.deepEqual(fs.readdirSync(temp), []);
+});
+
+test('stageRuntime rejects an archive without a Node root and cleans temporary files', async (t) => {
+  const { temp, out } = runtimeFixture(t);
+  const artifact = 'node-v24.1.0-linux-x64.tar.xz';
+  const download = runtimeDownload(artifact, true);
+
+  await assert.rejects(stageRuntime(out, '24.1.0', {
+    platform: 'linux', arch: 'x64', tempDir: temp,
+    fetchImpl: download.fetchImpl,
+    extractImpl: () => undefined,
+    log: () => {},
+  }), /could not find extracted Node/);
+  assert.deepEqual(fs.readdirSync(temp), []);
+});
+
+test('stageRuntime cleans its temporary directory when extraction fails', async (t) => {
+  const { temp, out } = runtimeFixture(t);
+  const download = runtimeDownload('node-v24.1.0-linux-x64.tar.xz', true);
+
+  await assert.rejects(stageRuntime(out, '24.1.0', {
+    platform: 'linux', arch: 'x64', tempDir: temp,
+    fetchImpl: download.fetchImpl,
+    extractImpl: () => { throw new Error('tar failed'); },
+    log: () => {},
+  }), /tar failed/);
+  assert.deepEqual(fs.readdirSync(temp), []);
+});
 
 test('copy filter keeps the root, runtime migrations, and ordinary runtime files', () => {
   const dist = path.resolve('compiled');

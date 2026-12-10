@@ -150,16 +150,16 @@ function runtimeArtifact(version, platform, arch) {
   throw new Error(`Unsupported platform: ${platform}`);
 }
 
-async function download(url, destination) {
-  const response = await fetch(url);
+async function download(url, destination, fetchImpl = fetch) {
+  const response = await fetchImpl(url);
   if (!response.ok) throw new Error(`download failed (${response.status}): ${url}`);
   const buffer = Buffer.from(await response.arrayBuffer());
   fs.writeFileSync(destination, buffer);
   return buffer;
 }
 
-async function fetchExpectedSha(version, artifact) {
-  const response = await fetch(`https://nodejs.org/dist/v${version}/SHASUMS256.txt`);
+async function fetchExpectedSha(version, artifact, fetchImpl = fetch) {
+  const response = await fetchImpl(`https://nodejs.org/dist/v${version}/SHASUMS256.txt`);
   if (!response.ok) throw new Error(`cannot fetch SHASUMS256.txt (${response.status})`);
   const text = await response.text();
   for (const line of text.split('\n')) {
@@ -175,41 +175,75 @@ function extractRuntime(archive, workDir) {
   return fs.readdirSync(workDir).find((name) => name.startsWith('node-v'));
 }
 
-async function stageRuntime(outDir, version) {
-  const platform = process.platform;
-  const arch = process.arch;
-  const artifact = runtimeArtifact(version, platform, arch);
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'minierp-runtime-'));
+async function verifyRuntimeArchive(version, artifact, archive, fetchImpl) {
+  const buffer = await download(`https://nodejs.org/dist/v${version}/${artifact}`, archive, fetchImpl);
+  const expected = await fetchExpectedSha(version, artifact, fetchImpl);
+  const actual = createHash('sha256').update(buffer).digest('hex');
+  if (actual !== expected) {
+    throw new Error(`checksum mismatch for ${artifact}: expected ${expected}, got ${actual}`);
+  }
+}
+
+function runtimeBinaryPaths(outDir, workDir, extractedRoot, platform) {
+  const binaryName = platform === 'win32' ? 'node.exe' : 'node';
+  const binarySource = platform === 'win32'
+    ? path.join(workDir, extractedRoot, 'node.exe')
+    : path.join(workDir, extractedRoot, 'bin', 'node');
+  return { binary: path.join(outDir, 'runtime', binaryName), binarySource };
+}
+
+function copyRuntimeBinary(binarySource, binary, platform) {
+  fs.copyFileSync(binarySource, binary);
+  if (platform !== 'win32') fs.chmodSync(binary, 0o755);
+}
+
+function installRuntime(outDir, version, platform, arch, extractedRoot, workDir, log) {
+  if (!extractedRoot) throw new Error(`could not find extracted Node in ${workDir}`);
+  const runtimeDir = path.join(outDir, 'runtime');
+  fs.mkdirSync(runtimeDir, { recursive: true });
+  const { binary, binarySource } = runtimeBinaryPaths(outDir, workDir, extractedRoot, platform);
+  copyRuntimeBinary(binarySource, binary, platform);
+  copyRuntimeLicense(workDir, extractedRoot, runtimeDir);
+  log(`[stage] runtime ${version} (${platform}-${arch}) staged`);
+  return binary;
+}
+
+function copyRuntimeLicense(workDir, extractedRoot, runtimeDir) {
+  const license = path.join(workDir, extractedRoot, 'LICENSE');
+  if (fs.existsSync(license)) fs.copyFileSync(license, path.join(runtimeDir, 'LICENSE'));
+}
+
+function runtimeDependencies(overrides) {
+  return Object.assign({
+    platform: process.platform,
+    arch: process.arch,
+    tempDir: os.tmpdir(),
+    fetchImpl: fetch,
+    extractImpl: extractRuntime,
+    log: console.log,
+    removeTemp: rmrf,
+  }, overrides);
+}
+
+async function prepareRuntimeArchive(outDir, version, artifact, workDir, dependencies) {
   const archive = path.join(workDir, artifact);
+  dependencies.log(`[stage] downloading ${artifact}`);
+  await verifyRuntimeArchive(version, artifact, archive, dependencies.fetchImpl);
+  return dependencies.extractImpl(archive, workDir);
+}
 
+async function stageRuntime(outDir, version, injected = {}) {
+  const dependencies = runtimeDependencies(injected);
+  const artifact = runtimeArtifact(version, dependencies.platform, dependencies.arch);
+  const workDir = fs.mkdtempSync(path.join(dependencies.tempDir, 'minierp-runtime-'));
   try {
-    console.log(`[stage] downloading ${artifact}`);
-    const buffer = await download(`https://nodejs.org/dist/v${version}/${artifact}`, archive);
-    const expected = await fetchExpectedSha(version, artifact);
-    const actual = createHash('sha256').update(buffer).digest('hex');
-    if (actual !== expected) {
-      throw new Error(`checksum mismatch for ${artifact}: expected ${expected}, got ${actual}`);
-    }
-
-    const extractedRoot = extractRuntime(archive, workDir);
-    if (!extractedRoot) throw new Error(`could not find extracted Node in ${workDir}`);
-
-    const runtimeDir = path.join(outDir, 'runtime');
-    fs.mkdirSync(runtimeDir, { recursive: true });
-    const binaryName = platform === 'win32' ? 'node.exe' : 'node';
-    const binarySource = platform === 'win32'
-      ? path.join(workDir, extractedRoot, 'node.exe')
-      : path.join(workDir, extractedRoot, 'bin', 'node');
-
-    fs.copyFileSync(binarySource, path.join(runtimeDir, binaryName));
-    if (platform !== 'win32') fs.chmodSync(path.join(runtimeDir, binaryName), 0o755);
-
-    const license = path.join(workDir, extractedRoot, 'LICENSE');
-    if (fs.existsSync(license)) fs.copyFileSync(license, path.join(runtimeDir, 'LICENSE'));
-
-    console.log(`[stage] runtime ${version} (${platform}-${arch}) staged`);
+    const extractedRoot = await prepareRuntimeArchive(outDir, version, artifact, workDir, dependencies);
+    return installRuntime(
+      outDir, version, dependencies.platform, dependencies.arch,
+      extractedRoot, workDir, dependencies.log,
+    );
   } finally {
-    rmrf(workDir);
+    dependencies.removeTemp(workDir);
   }
 }
 
@@ -263,7 +297,7 @@ async function main() {
   console.log(`[stage] ready: ${outDir} (${sizeMb} MB, node ${args.nodeVersion})`);
 }
 
-export { parseArgs, shouldCopyDistEntry };
+export { parseArgs, shouldCopyDistEntry, stageRuntime };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
